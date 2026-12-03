@@ -94,6 +94,10 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006'
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -101,7 +105,15 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
           key: android-release
-      - name: Build and sign Android APK
+      - run: npm ci
+      - name: Build Android APK
+        shell: bash
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
+          export ANDROID_NDK_HOME="$NDK_HOME"
+          chmod +x src-tauri/gen/android/gradlew
+          npm run android:build -- --target aarch64 --ci
+      - name: Sign Android APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -112,12 +124,6 @@ jobs:
             echo '::error::请先在仓库设置 Android 签名密钥，步骤见 RELEASE.md。'
             exit 1
           fi
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006'
-          export NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
-          export ANDROID_NDK_HOME="$NDK_HOME"
-          chmod +x src-tauri/gen/android/gradlew
-          npm ci
-          npm run android:build -- --target aarch64 --ci
           bash scripts/sign-android.sh "$RELEASE_TAG"
       - uses: actions/upload-artifact@v5
         with:
