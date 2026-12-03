@@ -71,6 +71,12 @@ const router = createRouter({
       component: () => import('../views/SettingsView.vue'),
       meta: { title: '设置' },
     },
+    {
+      path: '/settings/sync',
+      name: 'sync',
+      component: () => import('../views/CloudSyncView.vue'),
+      meta: { title: '云同步' },
+    },
     /* ─── 移动端模式路由（独立页面结构，复用数据层） ─── */
     {
       path: '/m',
@@ -105,6 +111,12 @@ const router = createRouter({
       name: 'mobile-settings',
       component: () => import('../mobile/views/MobileSettingsView.vue'),
       meta: { mobile: true, title: '设置' },
+    },
+    {
+      path: '/m/settings/sync',
+      name: 'mobile-sync',
+      component: () => import('../views/CloudSyncView.vue'),
+      meta: { mobile: true, title: '云同步' },
     },
     /* ─── 悬挂窗口路由（独立窗口渲染，不含侧边栏） ─── */
     {

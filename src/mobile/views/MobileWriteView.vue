@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDraft } from '../../composables/useDraft'
 import { useNotesStore } from '../../stores/notes'
+import type { Note } from '../../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -24,6 +25,7 @@ const isSaving = ref(false)
 const loadedKey = ref('')
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const showCancelConfirm = ref(false)
+const editingBase = shallowRef<Note>()
 
 const noteId = computed(() => {
   const id = route.params.id
@@ -39,16 +41,15 @@ const isDirty = computed(() => {
   if (!isEditing.value) {
     return !!(title.value.trim() || content.value.trim() || category.value.trim() || tags.value.trim())
   }
-  if (!note.value) return false
-  return title.value !== note.value.title ||
-    content.value !== note.value.content ||
-    category.value !== note.value.category ||
-    tags.value !== note.value.tags.join(' ')
+  const base = editingBase.value
+  return !!base && (title.value !== base.title || content.value !== base.content ||
+    category.value !== base.category || tags.value !== base.tags.join(' '))
 })
 
 watch([noteId, note], () => {
   if (isEditing.value) {
     if (!note.value || loadedKey.value === noteId.value) return
+    editingBase.value = note.value
     title.value = note.value.title
     content.value = note.value.content
     category.value = note.value.category
@@ -58,6 +59,7 @@ watch([noteId, note], () => {
   }
 
   if (loadedKey.value === 'new') return
+  editingBase.value = undefined
   title.value = draftTitle.value
   content.value = draftContent.value
   category.value = draftCategory.value || (route.query.category as string | undefined) || ''
@@ -95,16 +97,18 @@ async function saveNote() {
   isSaving.value = true
 
   try {
+    const base = editingBase.value
     const payload = {
       title: title.value.trim(),
-      content: content.value.trim(),
+      content: content.value,
       category: category.value.trim() || '未分类',
-      tags: tags.value.trim() ? tags.value.trim().split(/\s+/) : [],
+      tags: base && tags.value === base.tags.join(' ') ? base.tags : tags.value.trim().split(/\s+/).filter(Boolean),
     }
 
-    if (isEditing.value && note.value) {
-      await notesStore.updateNote(note.value.id, payload)
-      await router.replace(`/m/note/${note.value.id}`)
+    if (isEditing.value) {
+      if (!base || base.id !== noteId.value) return
+      const saved = await notesStore.updateNote(base.id, payload, base)
+      await router.replace(`/m/note/${saved?.id ?? base.id}`)
       return
     }
 
@@ -170,8 +174,7 @@ function insertChecklist() {
       </button>
 
       <div class="header-title">
-        <span>{{ pageTitle }}</span>
-        <strong>{{ title || '未命名笔记' }}</strong>
+        <strong>{{ pageTitle }}</strong>
       </div>
 
       <button type="button" class="save-btn" :disabled="!canSave" @click="saveNote">
@@ -181,7 +184,7 @@ function insertChecklist() {
     </header>
 
     <main class="mobile-write-scroll">
-      <div v-if="isEditing && !note && !notesStore.isLoading" class="write-missing">
+      <div v-if="isEditing && loadedKey !== noteId && !notesStore.isLoading" class="write-missing">
         <p>笔记不存在或已被删除</p>
         <button type="button" @click="router.replace('/m/notes')">返回列表</button>
       </div>
@@ -195,9 +198,12 @@ function insertChecklist() {
           autocomplete="off"
         >
 
-        <div class="field-block">
-          <label>分类</label>
+        <details class="note-metadata">
+          <summary>分类和标签</summary>
+          <div class="field-block">
+          <label for="mobile-note-category">分类</label>
           <input
+            id="mobile-note-category"
             v-model="category"
             class="meta-input"
             type="text"
@@ -217,16 +223,18 @@ function insertChecklist() {
           </div>
         </div>
 
-        <div class="field-block">
-          <label>标签</label>
+          <div class="field-block">
+          <label for="mobile-note-tags">标签</label>
           <input
+            id="mobile-note-tags"
             v-model="tags"
             class="meta-input"
             type="text"
             placeholder="空格分隔，例如 工作 想法"
             autocomplete="off"
           >
-        </div>
+          </div>
+        </details>
 
         <div class="markdown-tools" aria-label="Markdown 工具栏">
           <button type="button" @click="insertMarkdown('## ', '', '小标题')">
@@ -264,7 +272,8 @@ function insertChecklist() {
           ref="textareaRef"
           v-model="content"
           class="content-input"
-          placeholder="写下正文，支持 Markdown"
+          aria-label="笔记正文"
+          placeholder="写下正文…"
           spellcheck="false"
         />
       </form>
@@ -299,7 +308,7 @@ function insertChecklist() {
   padding: env(safe-area-inset-top, 0px) 12px 0;
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: center;
   gap: 9px;
   border-bottom: 1px solid var(--color-divider);
@@ -310,8 +319,8 @@ function insertChecklist() {
 }
 
 .header-btn {
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -328,12 +337,6 @@ function insertChecklist() {
   gap: 2px;
 }
 
-.header-title span {
-  color: var(--color-text-tertiary);
-  font-size: 0.68rem;
-  font-weight: 800;
-}
-
 .header-title strong {
   min-width: 0;
   color: var(--color-text-primary);
@@ -345,7 +348,7 @@ function insertChecklist() {
 
 .save-btn {
   min-width: 62px;
-  height: 38px;
+  height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -406,6 +409,16 @@ function insertChecklist() {
   gap: 8px;
 }
 
+.note-metadata > summary {
+  display: list-item;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  padding-block: 12px;
+  font-size: .875rem;
+}
+
+.note-metadata .field-block { padding-bottom: 12px; }
+
 .field-block label {
   color: var(--color-text-tertiary);
   font-size: 0.72rem;
@@ -464,7 +477,7 @@ function insertChecklist() {
 
 .markdown-tools button {
   min-width: 0;
-  height: 40px;
+  height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -485,7 +498,7 @@ function insertChecklist() {
 
 .content-input {
   flex: 1;
-  min-height: 360px;
+  min-height: min(320px, 50dvh);
   width: 100%;
   resize: none;
   padding: 14px;
@@ -494,7 +507,7 @@ function insertChecklist() {
   background: var(--color-bg-secondary);
   color: var(--color-text-primary);
   font-family: var(--font-mono);
-  font-size: 0.92rem;
+  font-size: 1rem;
   line-height: 1.65;
 }
 

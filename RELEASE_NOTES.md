@@ -1,13 +1,19 @@
-## 更新日志 - 2026-05-25
+<!-- release: v2.8.0 -->
 
-### style/feat: 真实呈现自动更新下载进度并在下载完成后提供2.5秒重启缓冲
-1. 自动更新逻辑调优：重构 updater.ts，取消 99% 的视觉限制，顺其自然地反映真实的下载进度推进；并在 Finished 触发、即包下载安装完毕后，通过 Promise 注入平滑的 2.5 秒黄金视觉与操作缓冲期，然后再执行 relaunch()。
-2. 状态文字深度适配：SettingsView.vue 状态文字优化，当下载进度跑满 100% 后，自适应切换展示“下载完成，正在准备重启更新...”，同时隐退无意义的字节率计算，为用户提供极其清晰、温馨的重启状态引导。
-3. 交互摩擦根治：完美克服在超高速宽带下，高频下载事件在 Vue 渲染队列积压，导致来不及看清进度条拉满、程序便强启闪退的体验痛点。
+## Windows 和 Android
 
-### style/feat: 新增全局多主题切换并优化窗口唤醒与托盘交互体验
-1. 样式与状态层：全局 variables.css 新增“暖墨灰”及“羊皮纸”两大低对比度护眼主题，扩展 theme.ts 状态管理至四元主题，支持顺序循环轮换与直接调用接口。
-2. 组件与页面适配：AppHeader.vue 适配四主题专属 SVG 图标与响应式 tooltip 展示；SettingsView.vue 扩展为四元 switcher 并重构为 CSS Grid 网格，支持手机窄屏下 2x2 自适应。
-3. 窗口定位对齐：tauri.conf.json 窗口配置 center: true 确保冷启动居中；lib.rs 在单实例唤醒、托盘右键显示及左键点击托盘时皆调用 window.center() 动作，保障全场景窗口无死角对齐。
-4. 托盘交互打磨：lib.rs 托盘构建链追加 show_menu_on_left_click(false)，彻底根治 Windows 平台下左键单击图标时闪烁并误触发右键上下文菜单的顽疾 bug。
-5. 项目文档同步：STRUCTURE.md 同步更新 variables.css 与 theme.ts 职责表。
+- Windows 保留侧栏、双栏笔记浏览器和桌面微件。
+- Android 新增独立的笔记列表、底部导航和触屏写作界面。
+
+## 笔记保存与同步
+
+- 本地笔记使用 SQLite，首次启动时会迁移旧 Markdown，原文件继续保留。
+- 云同步可选。两端连接同一个 Supabase 项目和账号后，可同步笔记、标签、分类、排序和回收站。离线编辑会在联网后同步，同时修改同一篇时会保留冲突副本。
+- 支持导出 JSON 备份和 Markdown 压缩包。任务、待办和设备设置按设备保存。
+
+## 安装
+
+- Windows 选择 x64 的 EXE 或 MSI 安装包。升级前可以在旧版导出一份 JSON。
+- Android 手机选择 ARM64 APK。若之前安装的是调试版，请先导出备份，再卸载调试版并安装正式版。
+
+[配置云同步](https://github.com/NightMin2002/omega-notes/blob/main/docs/08-%E4%BA%91%E5%90%8C%E6%AD%A5%E9%85%8D%E7%BD%AE.md)

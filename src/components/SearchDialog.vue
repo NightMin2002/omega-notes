@@ -56,12 +56,12 @@ watch(results, () => {
   selectedIndex.value = 0
 })
 
-function highlightMatch(text: string, maxLen = 80): string {
+function highlightMatch(text: string, maxLen = 80): string[] {
   const q = query.value.trim()
-  if (!q) return text.slice(0, maxLen)
+  if (!q) return [text.slice(0, maxLen)]
 
   const idx = text.toLowerCase().indexOf(q.toLowerCase())
-  if (idx === -1) return text.slice(0, maxLen)
+  if (idx === -1) return [text.slice(0, maxLen)]
 
   const start = Math.max(0, idx - 20)
   const end = Math.min(text.length, idx + q.length + 40)
@@ -70,10 +70,7 @@ function highlightMatch(text: string, maxLen = 80): string {
   if (end < text.length) slice += '…'
 
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return slice.replace(
-    new RegExp(`(${escaped})`, 'gi'),
-    '<mark>$1</mark>'
-  )
+  return slice.split(new RegExp(`(${escaped})`, 'gi'))
 }
 
 function go(noteId: string) {
@@ -142,12 +139,16 @@ function formatDate(dateStr: string): string {
           @mouseenter="selectedIndex = i"
         >
           <div class="search-item-main">
-            <span class="search-item-title" v-html="highlightMatch(note.title || '未命名笔记', 60)" />
-            <span
-              v-if="query.trim()"
-              class="search-item-snippet"
-              v-html="highlightMatch(note.content, 100)"
-            />
+            <span class="search-item-title">
+              <template v-for="(part, index) in highlightMatch(note.title || '未命名笔记', 60)" :key="index">
+                <mark v-if="index % 2">{{ part }}</mark><template v-else>{{ part }}</template>
+              </template>
+            </span>
+            <span v-if="query.trim()" class="search-item-snippet">
+              <template v-for="(part, index) in highlightMatch(note.content, 100)" :key="index">
+                <mark v-if="index % 2">{{ part }}</mark><template v-else>{{ part }}</template>
+              </template>
+            </span>
           </div>
           <div class="search-item-meta">
             <span v-if="note.parentId" class="search-item-parent">

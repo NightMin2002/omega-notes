@@ -22,7 +22,7 @@ import { useEditorActions } from '../composables/useEditorActions'
 import { useReadingTheme } from '../composables/useReadingTheme'
 import { useShortcutsStore } from '../stores/shortcuts'
 import { useAppShortcuts } from '../composables/useAppShortcuts'
-import type { EditorMode } from '../types'
+import type { EditorMode, Note } from '../types'
 
 const props = defineProps<{
   noteId: string
@@ -44,6 +44,8 @@ const saveShortcutKeys = computed(() => {
 })
 
 const isEditing = ref(false)
+const saving = ref(false)
+const editingBase = shallowRef<Note>()
 const editTitle = ref('')
 const editContent = ref('')
 const editCategory = ref('')
@@ -76,7 +78,7 @@ const {
   milkdownRef: milkdownEditorRef,
 })
 
-const note = computed(() => notesStore.getNoteById(props.noteId))
+const note = computed(() => notesStore.getNoteById(props.noteId) ?? (editingBase.value?.id === props.noteId ? editingBase.value : undefined))
 
 /* ─── 子笔记支持 ─── */
 
@@ -122,12 +124,13 @@ function handleChildCreated(childId: string) {
 
 /* 切换笔记时退出编辑模式 + 记录打开 */
 watch(() => props.noteId, (id) => {
-  isEditing.value = false
+  cancelEdit()
   if (id) notesStore.recordOpen(id)
 }, { immediate: true })
 
 function startEdit() {
   if (!note.value) return
+  editingBase.value = note.value
   editTitle.value = note.value.title
   editContent.value = note.value.content
   editCategory.value = note.value.category
@@ -138,17 +141,25 @@ function startEdit() {
 
 function cancelEdit() {
   isEditing.value = false
+  editingBase.value = undefined
 }
 
-function saveEdit() {
-  if (!note.value || !editContent.value.trim()) return
-  notesStore.updateNote(note.value.id, {
-    title: editTitle.value.trim(),
-    content: editContent.value.trim(),
-    category: editCategory.value.trim() || '未分类',
-    tags: editTags.value.trim() ? editTags.value.trim().split(/\s+/) : [],
-  })
-  isEditing.value = false
+async function saveEdit() {
+  const base = editingBase.value
+  if (!base || !editContent.value.trim() || saving.value) return
+  saving.value = true
+  try {
+    const saved = await notesStore.updateNote(base.id, {
+      title: editTitle.value.trim(),
+      content: editContent.value,
+      category: editCategory.value.trim() || '未分类',
+      tags: editTags.value === base.tags.join(' ') ? base.tags : editTags.value.trim().split(/\s+/).filter(Boolean),
+    }, base)
+    cancelEdit()
+    if (saved && saved.id !== base.id) emit('navigate', saved.id)
+  } finally {
+    saving.value = false
+  }
 }
 
 const showDeleteConfirm = ref(false)
@@ -158,10 +169,10 @@ function handleDelete() {
   showDeleteConfirm.value = true
 }
 
-function confirmDelete() {
+async function confirmDelete() {
   if (!note.value) return
   showDeleteConfirm.value = false
-  notesStore.deleteNote(note.value.id)
+  await notesStore.deleteNote(note.value.id)
   emit('deleted')
 }
 
@@ -284,7 +295,7 @@ onUnmounted(() => window.removeEventListener('keydown', handleGlobalKey))
           </button>
 
           <template v-if="isEditing">
-            <button class="rt-btn rt-btn--save" :disabled="!editContent.trim()" @click="saveEdit" :data-tooltip="saveShortcutKeys ? `保存${saveShortcutKeys}` : null" data-tooltip-pos="bottom">
+            <button class="rt-btn rt-btn--save" :disabled="!editContent.trim() || saving" @click="saveEdit" :data-tooltip="saveShortcutKeys ? `保存${saveShortcutKeys}` : null" data-tooltip-pos="bottom">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" /><polyline points="17 21 17 13 7 13 7 21" /><polyline points="7 3 7 8 15 8" /></svg>
               <span>保存</span>
             </button>

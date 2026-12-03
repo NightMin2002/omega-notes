@@ -1,6 +1,6 @@
 {
   "name": "omega-v2",
-  "version": "2.7.7",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,10 +9,15 @@
     "preview": "vite preview",
     "build-only": "vite build",
     "type-check": "vue-tsc --build",
+    "test": "tsx --test tests/*.test.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "changelog": "node scripts/update-changelog.cjs"
+    "changelog": "node scripts/update-changelog.cjs",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build --apk",
+    "release:prepare": "node scripts/bump-version.js",
+    "release:verify": "node scripts/bump-version.js --check"
   },
   "dependencies": {
     "@fontsource/chakra-petch": "^5.2.7",
@@ -29,6 +34,7 @@
     "@milkdown/plugin-math": "^7.5.9",
     "@milkdown/theme-nord": "^7.19.0",
     "@milkdown/vue": "^7.19.0",
+    "@supabase/supabase-js": "^2.120.0",
     "@tauri-apps/api": "^2.10.1",
     "@tauri-apps/plugin-autostart": "^2.5.1",
     "@tauri-apps/plugin-dialog": "^2.6.0",
@@ -39,7 +45,9 @@
     "@tauri-apps/plugin-process": "^2.3.1",
     "@tauri-apps/plugin-updater": "^2.10.0",
     "dompurify": "^3.3.3",
+    "fflate": "^0.8.3",
     "highlight.js": "^11.11.1",
+    "idb": "^8.0.4",
     "katex": "^0.16.38",
     "markdown-it": "^14.1.1",
     "markdown-it-highlightjs": "^4.3.0",
@@ -49,23 +57,27 @@
     "pinia": "^3.0.4",
     "vue": "^3.5.29",
     "vue-draggable-plus": "^0.6.1",
-    "vue-router": "^5.0.3"
+    "vue-router": "^5.0.3",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.10.1",
+    "@electric-sql/pglite": "^0.4.6",
+    "@tauri-apps/cli": "^2.13.0",
     "@tsconfig/node24": "^24.0.4",
     "@types/dompurify": "^3.2.0",
     "@types/markdown-it": "^14.1.2",
     "@types/node": "^24.11.0",
     "@vitejs/plugin-vue": "^6.0.4",
     "@vue/tsconfig": "^0.8.1",
+    "fake-indexeddb": "^6.2.8",
     "npm-run-all2": "^8.0.4",
+    "tsx": "^4.23.15",
     "typescript": "~5.9.3",
     "vite": "^7.3.1",
     "vite-plugin-vue-devtools": "^8.0.6",
     "vue-tsc": "^3.2.5"
   },
   "engines": {
-    "node": "^20.19.0 || >=22.12.0"
+    "node": ">=22.12.0"
   }
 }

@@ -1,8 +1,13 @@
+mod vault;
+
+#[cfg(desktop)]
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, WebviewWindow, WindowEvent, WebviewUrl, WebviewWindowBuilder,
+    WebviewWindow, WindowEvent, WebviewUrl, WebviewWindowBuilder,
 };
+#[cfg(desktop)]
+use tauri::Manager;
 use std::sync::Mutex;
 use std::time::{Instant, Duration};
 use tauri_plugin_notification::NotificationExt;
@@ -14,14 +19,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /* ─── 悬挂窗口 ─── */
+#[cfg(desktop)]
 const PROGRESS_LABEL: &str = "popout-progress";
+#[cfg(desktop)]
 const PROGRESS_PANEL_LABEL: &str = "popout-progress-panel";
+#[cfg(desktop)]
 const PROGRESS_ROUTE: &str = "/popout/progress";
+#[cfg(desktop)]
 const PROGRESS_PANEL_ROUTE: &str = "/popout/progress-panel";
+#[cfg(desktop)]
 const PROGRESS_WIDTH: f64 = 420.0;
+#[cfg(desktop)]
 const PROGRESS_BAR_HEIGHT: f64 = 48.0;
+#[cfg(desktop)]
 const PROGRESS_PANEL_HEIGHT: f64 = 440.0;
 
+#[cfg(desktop)]
 fn build_popout_window(
     app: &tauri::AppHandle,
     label: &str,
@@ -57,6 +70,7 @@ fn build_popout_window(
     builder.build().map_err(|e| e.to_string())
 }
 
+#[cfg(desktop)]
 fn ensure_progress_panel_window(
     app: &tauri::AppHandle,
     x: f64,
@@ -82,6 +96,7 @@ fn ensure_progress_panel_window(
     Ok(())
 }
 
+#[cfg(desktop)]
 fn apply_window_geometry(
     win: &WebviewWindow,
     x: f64,
@@ -136,6 +151,7 @@ fn apply_window_geometry(
     }
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 async fn open_popout(app: tauri::AppHandle, kind: String, note_id: Option<String>) -> Result<(), String> {
     let (label, route, w, h, decorations, resizable) = match kind.as_str() {
@@ -193,6 +209,7 @@ async fn open_popout(app: tauri::AppHandle, kind: String, note_id: Option<String
     Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 async fn show_progress_panel(app: tauri::AppHandle, x: f64, y: f64) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(PROGRESS_PANEL_LABEL) {
@@ -217,6 +234,7 @@ async fn show_progress_panel(app: tauri::AppHandle, x: f64, y: f64) -> Result<()
     Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 async fn hide_progress_panel(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(PROGRESS_PANEL_LABEL) {
@@ -225,6 +243,7 @@ async fn hide_progress_panel(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 async fn resize_popout(app: tauri::AppHandle, label: String, w: f64, h: f64) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(&label) {
@@ -237,6 +256,7 @@ async fn resize_popout(app: tauri::AppHandle, label: String, w: f64, h: f64) -> 
 /// 原子化窗口几何操作：
 /// - Windows: 通过单次 SetWindowPos 同时完成移动 + 缩放，并显式禁止激活窗口
 /// - 其他平台: 退回原有的顺序型 size/position 更新
+#[cfg(desktop)]
 #[tauri::command]
 async fn update_popout_geometry(
     app: tauri::AppHandle,
@@ -253,6 +273,7 @@ async fn update_popout_geometry(
     Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 async fn close_popout(app: tauri::AppHandle, label: String) -> Result<(), String> {
     if label == PROGRESS_LABEL {
@@ -294,15 +315,9 @@ async fn trigger_countdown_notification(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .manage(NotificationState(Mutex::new(None)))
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
-        // ─── 单实例：第二个进程启动时聚焦已有窗口 ───
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.center();
@@ -311,6 +326,8 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             open_popout,
             resize_popout,
@@ -318,8 +335,27 @@ pub fn run() {
             update_popout_geometry,
             hide_progress_panel,
             show_progress_panel,
-            trigger_countdown_notification
-        ])
+            trigger_countdown_notification,
+            vault::vault_read,
+            vault::vault_commit,
+            vault::vault_legacy_files,
+        ]);
+
+    #[cfg(mobile)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        trigger_countdown_notification,
+        vault::vault_read,
+        vault::vault_commit,
+        vault::vault_legacy_files,
+    ]);
+
+    let builder = builder
+        .manage(NotificationState(Mutex::new(None)))
+        .manage(vault::Vault::default())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // 开发模式日志
             if cfg!(debug_assertions) {
@@ -400,17 +436,19 @@ pub fn run() {
             }
 
             Ok(())
-        })
-        // ─── 关闭按钮 → 最小化到托盘（而非退出）───
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // 只有主窗口最小化到托盘，子窗口直接关闭
-                if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+        });
+
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(|window, event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() == "main" {
+                api.prevent_close();
+                let _ = window.hide();
             }
-        })
+        }
+    });
+
+    builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

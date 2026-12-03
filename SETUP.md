@@ -6,8 +6,8 @@
 
 | 依赖 | 版本要求 | 用途 | 安装方式 |
 |---|---|---|---|
-| Node.js | ^20.19 或 ≥22.12 | 前端运行时 | `winget install OpenJS.NodeJS.LTS` |
-| Rust | ≥1.80 | Tauri 后端编译 | `winget install Rustlang.Rustup` |
+| Node.js | 22.12 以上，项目在 24 上验证 | 前端运行时 | `winget install OpenJS.NodeJS.LTS` |
+| Rust | 当前稳定版 | Tauri 后端编译 | `winget install Rustlang.Rustup` |
 | VS Build Tools | 2022 (17.x) | MSVC 链接器（Rust 编译必需） | `winget install Microsoft.VisualStudio.2022.BuildTools --source winget --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
 
 ### 为什么需要 VS Build Tools？
@@ -57,6 +57,15 @@ omega-v2/
 | `npm run dev` | 仅前端开发 | 在浏览器中打开 `http://localhost:5173` |
 | `npm run tauri:dev` | 桌面应用开发模式 | 自动启动 Vite + 编译 Rust + 弹出桌面窗口 |
 | `npm run tauri:build` | 构建生产包 | 输出 .exe / .msi 安装包 |
+| `npm run android:dev` | Android 开发 | 先启动模拟器或连接打开 USB 调试的手机 |
+| `npm run android:build -- --target aarch64 --debug` | Android 测试包 | APK 位于 `src-tauri/gen/android/app/build/outputs/apk/` |
+| `npm test` | 数据测试 | 验证迁移、离线同步与账号隔离 |
+
+### Android 环境
+
+通过 Android Studio 的 SDK Manager 安装 Android SDK 36、Build Tools 36.0.0、NDK 27.1.12297006 和 Platform Tools。JDK 使用 17 或 Android Studio 自带的 JDK。设置 `JAVA_HOME`、`ANDROID_HOME` 和 `NDK_HOME`，然后执行 `rustup target add aarch64-linux-android x86_64-linux-android`。`aarch64` 用于常见手机，`x86_64` 用于相应的模拟器。
+
+Android 工程已经在 `src-tauri/gen/android/`。正式签名通过 GitHub Release 工作流执行。 [Tauri 环境要求](https://v2.tauri.app/start/prerequisites/) · [发版手册](./RELEASE.md)
 
 ### 首次编译说明
 
@@ -94,15 +103,12 @@ server: {
 
 ## 数据持久化现状
 
-| 存储方式 | 状态 | 风险 |
-|---|---|---|
-| localStorage（WebView2） | **当前使用** | 清理 WebView 缓存或重装应用会丢失数据 |
-| 本地 .md 文件 | 规划中 | 数据完全由用户控制，不会丢失 |
+| 运行方式 | 笔记存储 |
+|---|---|
+| Windows / Android | 应用数据目录的 `vault.sqlite3` |
+| 浏览器 | 当前站点的 IndexedDB |
 
-当前数据存储位置（Windows）：
-```
-%LOCALAPPDATA%\com.nightmin.omega-notes\
-```
+升级会一次性导入旧版笔记，原始文件保留。任务、待办和偏好设置仍使用当前设备的存储。导出 JSON 可备份笔记、任务和待办，导出 Markdown 可得到可以用其他编辑器打开的笔记。 [配置云同步](./docs/08-云同步配置.md)
 
 ## Tauri vs Electron 对比
 

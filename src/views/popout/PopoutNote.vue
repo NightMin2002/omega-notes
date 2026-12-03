@@ -10,7 +10,6 @@ import MarkdownRenderer from '../../components/MarkdownRenderer.vue'
 
 const route = useRoute()
 const notesStore = useNotesStore()
-notesStore.init()
 
 const note = computed(() => {
   const id = route.params.id as string

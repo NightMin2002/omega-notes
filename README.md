@@ -6,6 +6,8 @@
 
 Ω Notes V2 是上一代 Ω Notes 的全面重写。目标是从一个"只能在浏览器里跑的 IndexedDB 笔记本"，进化为一个 **真正可用的本地桌面笔记应用**。
 
+从 2.8 起，Windows 和 Android 共用本地笔记引擎。可以离线使用，也可以选用自己的 Supabase 项目同步。[配置云同步](./docs/08-云同步配置.md) · [GitHub 发版](./RELEASE.md)
+
 ### 与 V1 的区别
 
 | 维度 | V1 (旧版) | V2 (本版) |
@@ -15,7 +17,7 @@
 | 状态管理 | `state.js` + 散落在 controllers 中 | **Pinia** 集中管理 |
 | 路由 | 自定义 `showPage()` 无 URL 映射 | **Vue Router** Hash 模式 |
 | 类型安全 | 无 | **TypeScript** |
-| 数据持久化 | IndexedDB（清缓存即丢失） | **本地 .md 文件**（Tauri 环境）/ localStorage（浏览器降级） |
+| 数据持久化 | IndexedDB | **SQLite**（Windows / Android）或 **IndexedDB**（浏览器），支持 Markdown 导入导出 |
 | 数学公式 | 无 | **KaTeX** 行内/块级公式渲染 |
 | 运行形态 | 必须打开浏览器 | **Tauri 2 桌面应用**（系统托盘 + 全局快捷键 + 单实例 + 开机自启） |
 
@@ -43,22 +45,25 @@ V1 的 CSS 设计系统和架构思路值得肯定，但 1200 行的 `ui.js` 手
 ## 🚀 快速开始
 
 ```bash
-# 安装依赖
-npm install
+# 安装锁定的依赖
+npm ci
 
 # 启动开发服务器（仅前端）
 npm run dev
 
 # 启动 Tauri 桌面应用（前端 + Rust 后端）
-npm run tauri dev
+npm run tauri:dev
+
+# Android 已配置 SDK / NDK 时，构建 ARM64 安装包
+npm run android:build -- --target aarch64
 
 # 构建生产版本（桌面安装包）
-npm run tauri build
+npm run tauri:build
 ```
 
 构建后会在 `src-tauri/target/release/bundle/` 下生成：
-- **NSIS 安装包**：`Omega Notes_2.0.0_x64-setup.exe`
-- **MSI 安装包**：`Omega Notes_2.0.0_x64_en-US.msi`
+- NSIS 格式的 Windows `.exe` 安装包
+- Windows `.msi` 安装包
 
 详细的环境配置、构建选项与常见问题排查请参阅 [构建与安装指南](./docs/05-构建与安装指南.md)。
 
@@ -138,16 +143,9 @@ npm run tauri build
 
 ## 📝 笔记存储格式
 
-Tauri 桌面环境下，每条笔记以独立 `.md` 文件存储在系统 AppData 目录：
+Windows 和 Android 将笔记保存在应用数据目录的 `vault.sqlite3`。首次启动会导入旧版 `notes/*.md` 和旧浏览器笔记。原始 Markdown 文件仍可作为迁移前副本保留。当前的笔记请通过设置导出 JSON 或 Markdown 压缩包。
 
-```
-AppData/
-  notes/
-    abc123.md
-    def456.md
-```
-
-每个文件使用 YAML frontmatter 保存元数据：
+导出的 Markdown 使用 YAML frontmatter 保存元数据：
 
 ```markdown
 ---

@@ -16,7 +16,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CategoryPicker from '../components/CategoryPicker.vue'
 import { useEditorActions } from '../composables/useEditorActions'
 import { useReadingTheme } from '../composables/useReadingTheme'
-import type { EditorMode } from '../types'
+import type { EditorMode, Note } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -24,6 +24,8 @@ const notesStore = useNotesStore()
 const settingsStore = useSettingsStore()
 
 const isEditing = ref(false)
+const saving = ref(false)
+const editingBase = shallowRef<Note>()
 const editTitle = ref('')
 const editContent = ref('')
 const editCategory = ref('')
@@ -58,7 +60,7 @@ const {
 
 const note = computed(() => {
   const id = route.params.id as string
-  return notesStore.getNoteById(id)
+  return notesStore.getNoteById(id) ?? (editingBase.value?.id === id ? editingBase.value : undefined)
 })
 
 /* ─── 子笔记支持 ─── */
@@ -109,6 +111,8 @@ function handleChildCreated(childId: string) {
   if (id) notesStore.recordOpen(id)
 }
 
+watch(() => route.params.id, () => cancelEdit())
+
 /* 监听 route.query.edit，自动进入编辑状态 */
 watch(() => route.query.edit, (val) => {
   if (val === '1' && note.value && !isEditing.value) {
@@ -120,6 +124,7 @@ watch(() => route.query.edit, (val) => {
 
 function startEdit() {
   if (!note.value) return
+  editingBase.value = note.value
   editTitle.value = note.value.title
   editContent.value = note.value.content
   editCategory.value = note.value.category
@@ -132,15 +137,22 @@ function cancelEdit() {
   isEditing.value = false
 }
 
-function saveEdit() {
-  if (!note.value || !editContent.value.trim()) return
-  notesStore.updateNote(note.value.id, {
-    title: editTitle.value.trim(),
-    content: editContent.value.trim(),
-    category: editCategory.value.trim() || '未分类',
-    tags: editTags.value.trim() ? editTags.value.trim().split(/\s+/) : [],
-  })
-  isEditing.value = false
+async function saveEdit() {
+  const base = editingBase.value
+  if (!base || !editContent.value.trim() || saving.value) return
+  saving.value = true
+  try {
+    const saved = await notesStore.updateNote(base.id, {
+      title: editTitle.value.trim(),
+      content: editContent.value,
+      category: editCategory.value.trim() || '未分类',
+      tags: editTags.value === base.tags.join(' ') ? base.tags : editTags.value.trim().split(/\s+/).filter(Boolean),
+    }, base)
+    cancelEdit()
+    if (saved && saved.id !== base.id) await router.replace('/note/' + saved.id)
+  } finally {
+    saving.value = false
+  }
 }
 
 const showDeleteConfirm = ref(false)
@@ -150,10 +162,10 @@ function handleDelete() {
   showDeleteConfirm.value = true
 }
 
-function confirmDelete() {
+async function confirmDelete() {
   if (!note.value) return
   showDeleteConfirm.value = false
-  notesStore.deleteNote(note.value.id)
+  await notesStore.deleteNote(note.value.id)
   router.push('/notes')
 }
 
@@ -307,7 +319,7 @@ async function popoutNote() {
             <ThemeSwitcher v-model="readingTheme" compact />
 
             <!-- 编辑模式：顶栏保存按钮 -->
-            <button class="toolbar-btn toolbar-btn--save" :disabled="!editContent.trim()" @click="saveEdit">
+            <button class="toolbar-btn toolbar-btn--save" :disabled="!editContent.trim() || saving" @click="saveEdit">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
                 <polyline points="17 21 17 13 7 13 7 21" />

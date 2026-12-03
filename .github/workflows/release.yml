@@ -1,90 +1,175 @@
-name: Release
+name: Release Ω Notes
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '新版本号，例如 2.8.0（不带 v）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+  NPM_CONFIG_REPLACE_REGISTRY_HOST: always
 
 jobs:
-  release:
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-            args: ''
-
-    runs-on: ${{ matrix.platform }}
-
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      notes: ${{ steps.validate.outputs.notes }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
-          fetch-depth: 0  # 获取完整 git history 用于提取 commit 消息
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
-
-      - name: Install Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      # 提取最近的 commit 消息作为发布说明
-      # 优先使用 RELEASE_NOTES.md（手写），否则自动从 git commit 提取
-      - name: Generate release notes
-        id: release_notes
+          node-version: 24
+          cache: npm
+      - id: validate
+        name: Validate version and generate release notes
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          CURRENT_TAG=${GITHUB_REF#refs/tags/}
-
-          # 优先检查是否存在手写发布说明
-          if [ -f "RELEASE_NOTES.md" ]; then
-            echo "使用手写 RELEASE_NOTES.md"
-            NOTES=$(cat RELEASE_NOTES.md)
-          else
-            echo "从 git commit 自动生成发布说明"
-            PREV_TAG=$(git tag --sort=-creatordate | head -2 | tail -1)
-
-            if [ -z "$PREV_TAG" ] || [ "$PREV_TAG" = "$CURRENT_TAG" ]; then
-              NOTES=$(git log --pretty=format:"- %s" -20)
-            else
-              NOTES=$(git log --pretty=format:"- %s" ${PREV_TAG}..${CURRENT_TAG})
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::请从 main 分支运行 Release。'
+            exit 1
+          fi
+          npm run release:verify -- "$VERSION"
+          tag="v$VERSION"
+          if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "::error::$tag 已有 Git 标签，请使用新的版本号。"
+            exit 1
+          fi
+          if release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
+            if [[ $(jq -r '.isDraft' <<< "$release") != true || $(jq -r '.targetCommitish' <<< "$release") != "$GITHUB_SHA" ]]; then
+              echo "::error::$tag 已有其他发布记录或草稿，请检查 GitHub Releases。"
+              exit 1
             fi
           fi
-
-          # 使用 heredoc 安全写入多行 output
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null || true)
+          if [[ -n "$previous" ]] && [[ $(printf '%s\n' "$previous" "$tag" | sort -V | tail -1) != "$tag" ]]; then
+            echo "::error::$tag 必须高于当前版本 $previous。"
+            exit 1
+          fi
+          delimiter=$(openssl rand -hex 16)
           {
-            echo "notes<<NOTES_EOF"
-            echo "$NOTES"
-            echo "NOTES_EOF"
+            echo "tag=$tag"
+            echo "notes<<$delimiter"
+            if [[ -f RELEASE_NOTES.md && $(head -n 1 RELEASE_NOTES.md) == "<!-- release: $tag -->" ]]; then
+              tail -n +2 RELEASE_NOTES.md
+            elif [[ -n "$previous" ]]; then
+              echo '## 更新内容'
+              git log --no-merges --format='- %s' "$previous..HEAD"
+            else
+              echo '## 更新内容'
+              git log -20 --no-merges --format='- %s'
+            fi
+            echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm test
+      - run: npm run type-check
 
-          echo "=== 发布说明 ==="
-          echo "$NOTES"
+  android:
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: android-release
+      - name: Build and sign Android APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        shell: bash
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" ]]; then
+            echo '::error::请先在仓库设置 Android 签名密钥，步骤见 RELEASE.md。'
+            exit 1
+          fi
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006'
+          export NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
+          export ANDROID_NDK_HOME="$NDK_HOME"
+          chmod +x src-tauri/gen/android/gradlew
+          npm ci
+          npm run android:build -- --target aarch64 --ci
+          bash scripts/sign-android.sh "$RELEASE_TAG"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: omega-android-release
+          path: release-apk/*.apk
+          if-no-files-found: error
 
-      - name: Build and release
+  publish-draft:
+    needs: [validate, android]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - run: npm ci
+      - name: Verify Windows updater signing key is configured
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        shell: pwsh
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw '请配置现有 TAURI_SIGNING_PRIVATE_KEY，以便旧版应用验证更新。' }
+      - uses: actions/download-artifact@v6
+        with:
+          name: omega-android-release
+          path: release-apk
+      - name: Build Windows and create the release draft
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Ω Notes ${{ github.ref_name }}'
-          releaseBody: |
-            ## 更新内容
-
-            ${{ steps.release_notes.outputs.notes }}
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
+          tagName: ${{ needs.validate.outputs.tag }}
+          releaseName: Ω Notes ${{ needs.validate.outputs.tag }}
+          releaseBody: ${{ needs.validate.outputs.notes }}
+          releaseCommitish: ${{ github.sha }}
+          releaseDraft: true
+          uploadUpdaterJson: true
+      - name: Attach signed Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        shell: pwsh
+        run: |
+          $apk = Get-ChildItem release-apk -File -Filter '*.apk'
+          if (@($apk).Count -ne 1) { throw '预期恰好一个已签名 APK。' }
+          gh release upload $env:RELEASE_TAG $apk.FullName --clobber

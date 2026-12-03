@@ -30,4 +30,8 @@ coverage
 # Vite
 *.timestamp-*-*.mjs
 .tauri-keys.txt
+*.jks
+*.keystore
+*.p12
+release-apk/
 

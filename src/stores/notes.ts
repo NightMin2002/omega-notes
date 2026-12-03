@@ -1,12 +1,13 @@
 /**
  * Ω Notes V2 — 笔记 Store
  * 管理笔记的 CRUD、分类、收藏、最近打开
- * Tauri 环境：文件系统持久化（AppData/notes/*.md）
- * 浏览器环境：localStorage 降级
+ * 桌面和 Android 使用 SQLite。浏览器使用 IndexedDB。
  */
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
-import { loadAllNotes, saveNote, deleteNoteFile, migrateFromLocalStorage } from '@/utils/storage'
+import { ref, computed, shallowRef } from 'vue'
+import { createVaultBackend, migrateLegacyNotes } from '../data/vault-backend'
+import { newId, normalizeNote, prepareImportedNotes } from '../data/note-format'
+import { changedRecord, emptyVault, makeConflictCopy, type CloudBinding, type VaultRecord, type VaultSnapshot } from '../data/vault-types'
 import type { Note, FolderNode } from '@/types'
 
 // re-export 保持向后兼容（已有 import { Note } from '@/stores/notes' 的文件无需改动）
@@ -16,8 +17,11 @@ const RECENT_KEY = 'omega-recent-notes'
 const RECENT_MAX = 20
 const CUSTOM_CATEGORIES_KEY = 'omega-custom-categories'
 
-function generateId(): string {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
+interface VaultEdit<T> {
+  value: T
+  records?: VaultRecord[]
+  binding?: CloudBinding
+  reset?: boolean
 }
 
 function addCategoryPathAndParents(target: Set<string>, category: string) {
@@ -32,7 +36,12 @@ function addCategoryPathAndParents(target: Set<string>, category: string) {
 }
 
 export const useNotesStore = defineStore('notes', () => {
-  const notes = ref<Note[]>([])
+  const vault = shallowRef<VaultSnapshot>({ ...emptyVault, records: [] })
+  const recordMap = computed(() => new Map(vault.value.records.map(record => [record.id, record])))
+  const notes = computed(() => vault.value.records.flatMap(record => record.note ? [record.note] : []))
+  const pendingSyncCount = computed(() => vault.value.records.filter(record => record.revision !== record.baseRevision).length)
+  const binding = computed(() => vault.value.binding)
+  const storageError = ref('')
   const currentCategory = ref<string>('all')
   const searchQuery = ref<string>('')
   const isLoading = ref(true)
@@ -56,11 +65,24 @@ export const useNotesStore = defineStore('notes', () => {
     return map
   })
 
-  // ─── 初始化：从存储加载 ───
-  async function init() {
-    isLoading.value = true
+  const backend = createVaultBackend()
+  let initialized = false
+  let migration: Promise<void> | undefined
+  let subscribed = false
+  let writeQueue = Promise.resolve()
+
+  function enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const result = writeQueue.then(work)
+    writeQueue = result.then(() => undefined, () => undefined)
+    return result
+  }
+
+  function describeError(error: unknown) {
+    return error instanceof Error ? error.message : String(error)
+  }
+
+  async function initialize() {
     try {
-      // 加载最近打开列表
       try {
         const raw = localStorage.getItem(RECENT_KEY)
         recentIds.value = raw ? JSON.parse(raw) : []
@@ -68,45 +90,90 @@ export const useNotesStore = defineStore('notes', () => {
         recentIds.value = []
       }
 
-      // 先尝试迁移旧 localStorage 数据
-      await migrateFromLocalStorage()
-      // 然后从存储加载
-      notes.value = await loadAllNotes()
-
-      // 回收站自动清理
-      await autoCleanTrash()
+      if (!subscribed) {
+        await backend.subscribe(generation => {
+          void enqueue(async () => {
+            if (generation <= vault.value.generation) return
+            vault.value = await backend.read()
+          }).catch(error => { storageError.value = `无法读取笔记。${describeError(error)}` })
+        })
+        subscribed = true
+      }
+      await migrateLegacyNotes(backend)
+      vault.value = await backend.read()
+      storageError.value = ''
+      initialized = true
     } catch (e) {
-      console.error('加载笔记失败', e)
-      notes.value = []
+      storageError.value = `无法打开笔记库。${describeError(e)}`
+      throw e
     } finally {
       isLoading.value = false
     }
   }
 
-  /** 根据设置自动清理过期的已删除笔记 */
-  async function autoCleanTrash() {
-    try {
-      const raw = localStorage.getItem('omega-settings')
-      const days = raw ? (JSON.parse(raw).trashAutoCleanDays ?? 30) : 30
-      if (days <= 0) return // 0 = 不自动清理
-
-      const cutoff = Date.now() - days * 86400000
-      const expired = notes.value.filter(n =>
-        n.isDeleted && n.deletedAt && new Date(n.deletedAt).getTime() < cutoff
-      )
-
-      if (expired.length === 0) return
-
-      for (const note of expired) {
-        await deleteNoteFile(note.id)
-      }
-      notes.value = notes.value.filter(n =>
-        !(n.isDeleted && n.deletedAt && new Date(n.deletedAt).getTime() < cutoff)
-      )
-      console.log(`回收站自动清理：删除 ${expired.length} 条过期笔记`)
-    } catch (e) {
-      console.warn('回收站自动清理失败', e)
+  function init() {
+    if (initialized) return Promise.resolve()
+    if (!migration) {
+      isLoading.value = true
+      migration = initialize().finally(() => { migration = undefined })
     }
+    return migration
+  }
+
+  function editVault<T>(edit: (snapshot: VaultSnapshot) => VaultEdit<T>): Promise<T> {
+    return enqueue(async () => {
+      try {
+        await init()
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const current = vault.value
+          const plan = edit(current)
+          const records = plan.records ?? []
+          if (!records.length && !plan.binding && !plan.reset) return plan.value
+          const nextBinding = plan.reset ? null : plan.binding ?? current.binding
+          const committed = await backend.commit({
+            expectedGeneration: current.generation,
+            legacyImported: true,
+            binding: nextBinding,
+            records,
+            reset: plan.reset,
+          })
+          if (!committed) {
+            vault.value = await backend.read()
+            continue
+          }
+          const next = new Map(plan.reset ? [] : recordMap.value)
+          for (const record of records) next.set(record.id, record)
+          vault.value = {
+            ...current, generation: current.generation + 1, binding: nextBinding, records: [...next.values()],
+          }
+          storageError.value = ''
+          return plan.value
+        }
+        throw new Error('笔记库正在被其他窗口修改，请重试')
+      } catch (error) {
+        storageError.value = `无法保存笔记。${describeError(error)}`
+        throw error
+      }
+    })
+  }
+
+  function getVaultRecords() {
+    return vault.value.records
+  }
+
+  function resetLocalNotes() {
+    return editVault(() => ({ value: undefined, reset: true }))
+  }
+
+  /** 根据设置自动清理过期的已删除笔记 */
+  function autoCleanTrash(days: number) {
+    if (days <= 0) return Promise.resolve()
+    const cutoff = Date.now() - days * 86400000
+    return editVault(({ records }) => ({
+      value: undefined,
+      records: records.filter(({ note }) => note?.isDeleted && note.deletedAt && Date.parse(note.deletedAt) < cutoff)
+        .map(record => changedRecord(null, record)),
+    }))
   }
 
   // ─── 计算属性 ───
@@ -163,14 +230,15 @@ export const useNotesStore = defineStore('notes', () => {
 
   /** 删除分类：将该分类（及其子分类）下的笔记移到「未分类」，然后移除自定义分类 */
   async function deleteCategory(categoryPath: string) {
-    // 将该分类及子分类下的笔记移到「未分类」
-    for (const note of notes.value) {
-      if (note.category === categoryPath || note.category.startsWith(categoryPath + '/')) {
-        note.category = '未分类'
-        note.updatedAt = new Date().toISOString()
-        await saveNote(note)
-      }
-    }
+    const updatedAt = new Date().toISOString()
+    await editVault(({ records }) => ({
+      value: undefined,
+      records: records.flatMap(record => {
+        const note = record.note
+        return note && (note.category === categoryPath || note.category.startsWith(`${categoryPath}/`))
+          ? [changedRecord({ ...note, category: '未分类', updatedAt }, record)] : []
+      }),
+    }))
     // 从 customCategories 中移除该分类及其子分类
     customCategories.value = customCategories.value.filter(
       c => c !== categoryPath && !c.startsWith(categoryPath + '/')
@@ -299,135 +367,124 @@ export const useNotesStore = defineStore('notes', () => {
   })
 
   // ─── Actions ───
-  async function addNote(data: Partial<Note>): Promise<Note> {
-    const now = new Date().toISOString()
-    const note: Note = {
-      id: generateId(),
-      title: data.title || '',
-      content: data.content || '',
-      category: data.category || '未分类',
-      tags: data.tags || [],
-      createdAt: now,
-      updatedAt: now,
-      isPinned: false,
-      isFavorite: false,
-    }
-    // 子笔记支持：继承父笔记的 parentId
-    if (data.parentId) {
-      note.parentId = data.parentId
-    }
-    notes.value.unshift(note)
-    await saveNote(note)
-    return note
+  function addNote(data: Partial<Note>): Promise<Note> {
+    const note = normalizeNote(data, newId())
+    return editVault(() => ({ value: note, records: [changedRecord(note, undefined)] }))
   }
 
-  async function updateNote(id: string, updates: Partial<Note>) {
-    const idx = noteMap.value.has(id) ? notes.value.indexOf(noteMap.value.get(id)!) : -1
-    if (idx === -1) return
-    const existing = notes.value[idx]!
-    const updated: Note = {
-      ...existing,
-      ...updates,
-      id: existing.id,
-      updatedAt: new Date().toISOString(),
-    }
-    notes.value[idx] = updated
-    await saveNote(updated)
+  const editableFields = ['title', 'content', 'category', 'tags'] as const
+  function sameValue(a: unknown, b: unknown) {
+    return a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => value === b[index]))
   }
 
-  /** 软删除笔记（移入回收站），若为父笔记则级联删除子笔记 */
+  function updateNote(id: string, updates: Partial<Note>, base?: Note): Promise<Note | undefined> {
+    const patch = { ...updates }
+    if (base) {
+      for (const field of editableFields) {
+        if (sameValue(patch[field], base[field])) delete patch[field]
+      }
+    }
+    return editVault(() => {
+      const previous = recordMap.value.get(id)
+      const current = previous?.note
+      if (!Object.keys(patch).length) return { value: current ?? undefined }
+      if (base && (!current || current.isDeleted || editableFields.some(field =>
+        field in patch && !sameValue(current[field], base[field]) && !sameValue(current[field], patch[field])
+      ))) {
+        const copy = makeConflictCopy({ ...base, ...patch })
+        return { value: copy, records: [changedRecord(copy, undefined)] }
+      }
+      if (!current) return { value: undefined }
+      const note = normalizeNote({ ...current, ...patch, updatedAt: new Date().toISOString() }, id)
+      return { value: note, records: [changedRecord(note, previous)] }
+    })
+  }
+
   async function deleteNote(id: string) {
-    const note = noteMap.value.get(id)
-    if (!note) return
-    note.isDeleted = true
-    note.deletedAt = new Date().toISOString()
-    await saveNote(note)
-    // 同时从最近打开中移除
-    recentIds.value = recentIds.value.filter(rid => rid !== id)
-    localStorage.setItem(RECENT_KEY, JSON.stringify(recentIds.value))
-    // 级联删除子笔记（仅父笔记删除时）
-    if (!note.parentId) {
-      const children = notes.value.filter(n => n.parentId === id && !n.isDeleted)
-      for (const child of children) {
-        child.isDeleted = true
-        child.deletedAt = note.deletedAt
-        await saveNote(child)
-        recentIds.value = recentIds.value.filter(rid => rid !== child.id)
+    const deletedAt = new Date().toISOString()
+    const ids = await editVault(({ records }) => {
+      const parent = recordMap.value.get(id)?.note
+      if (!parent || parent.isDeleted) return { value: [] as string[] }
+      const affected = records.filter(({ note }) => note && !note.isDeleted && (
+        note.id === id || (!parent.parentId && note.parentId === id)
+      ))
+      return {
+        value: affected.map(record => record.id),
+        records: affected.map(record => changedRecord({ ...record.note!, isDeleted: true, deletedAt, updatedAt: deletedAt }, record)),
       }
-      if (children.length > 0) {
-        localStorage.setItem(RECENT_KEY, JSON.stringify(recentIds.value))
+    })
+    const removed = new Set(ids)
+    recentIds.value = recentIds.value.filter(rid => !removed.has(rid))
+    persistRecent()
+  }
+
+  function restoreNote(id: string) {
+    return editVault(({ records }) => {
+      const parent = recordMap.value.get(id)?.note
+      if (!parent?.isDeleted) return { value: undefined }
+      const updatedAt = new Date().toISOString()
+      return {
+        value: undefined,
+        records: records.flatMap(record => {
+          const note = record.note
+          if (!note?.isDeleted || (note.id !== id && (
+            parent.parentId || note.parentId !== id || note.deletedAt !== parent.deletedAt
+          ))) return []
+          return [changedRecord(normalizeNote({ ...note, isDeleted: false, updatedAt }, note.id), record)]
+        }),
       }
-    }
+    })
   }
 
-  /** 从回收站恢复笔记（父笔记恢复时级联恢复子笔记） */
-  async function restoreNote(id: string) {
-    const note = noteMap.value.get(id)
-    if (!note) return
-    note.isDeleted = false
-    note.deletedAt = undefined
-    await saveNote(note)
-    // 级联恢复子笔记
-    if (!note.parentId) {
-      const children = notes.value.filter(n => n.parentId === id && n.isDeleted)
-      for (const child of children) {
-        child.isDeleted = false
-        child.deletedAt = undefined
-        await saveNote(child)
+  function permanentlyDelete(id: string) {
+    return editVault(({ records }) => ({
+      value: undefined,
+      records: records.filter(({ note }) => note?.id === id || note?.parentId === id)
+        .map(record => changedRecord(null, record)),
+    }))
+  }
+
+  function emptyTrash() {
+    return editVault(({ records }) => ({
+      value: undefined,
+      records: records.filter(({ note }) => note?.isDeleted).map(record => changedRecord(null, record)),
+    }))
+  }
+
+  function toggleFlag(id: string, flag: 'isPinned' | 'isFavorite') {
+    return editVault(() => {
+      const previous = recordMap.value.get(id)
+      const note = previous?.note
+      return {
+        value: undefined,
+        records: note && !note.isDeleted ? [changedRecord({ ...note, [flag]: !note[flag] }, previous)] : [],
       }
+    })
+  }
+
+  function togglePin(id: string) { return toggleFlag(id, 'isPinned') }
+  function toggleFavorite(id: string) { return toggleFlag(id, 'isFavorite') }
+
+  function persistRecent() {
+    try {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(recentIds.value))
+    } catch (error) {
+      console.warn('无法更新最近打开列表', error)
     }
   }
 
-  /** 永久删除笔记（物理删除文件），父笔记级联删除子笔记 */
-  async function permanentlyDelete(id: string) {
-    // 先收集要删除的子笔记
-    const childIds = notes.value.filter(n => n.parentId === id).map(n => n.id)
-    notes.value = notes.value.filter(n => n.id !== id && n.parentId !== id)
-    await deleteNoteFile(id)
-    for (const cid of childIds) {
-      await deleteNoteFile(cid)
-    }
-  }
-
-  /** 清空回收站 */
-  async function emptyTrash() {
-    const trashIds = notes.value.filter(n => n.isDeleted).map(n => n.id)
-    notes.value = notes.value.filter(n => !n.isDeleted)
-    for (const id of trashIds) {
-      await deleteNoteFile(id)
-    }
-  }
-
-  async function togglePin(id: string) {
-    const note = noteMap.value.get(id)
-    if (note) {
-      note.isPinned = !note.isPinned
-      await saveNote(note)
-    }
-  }
-
-  async function toggleFavorite(id: string) {
-    const note = noteMap.value.get(id)
-    if (note) {
-      note.isFavorite = !note.isFavorite
-      await saveNote(note)
-    }
-  }
-
-  /** 记录一条笔记被打开 */
   function recordOpen(id: string) {
     recentIds.value = [id, ...recentIds.value.filter(rid => rid !== id)].slice(0, RECENT_MAX)
-    localStorage.setItem(RECENT_KEY, JSON.stringify(recentIds.value))
+    persistRecent()
   }
 
   function getNoteById(id: string): Note | undefined {
     return noteMap.value.get(id)
   }
 
-  /** 按标题查找笔记（精确匹配，不区分大小写） */
   function findNoteByTitle(title: string): Note | undefined {
     const t = title.toLowerCase()
-    return notes.value.find(n => n.title.toLowerCase() === t)
+    return allActiveNotes.value.find(note => note.title.toLowerCase() === t)
   }
 
   /** 获取引用指定笔记的所有反向链接（兼容 Milkdown 转义括号） */
@@ -437,81 +494,48 @@ export const useNotesStore = defineStore('notes', () => {
     const title = note.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     /* 匹配 [[title]] 或 \[\[title\]\] */
     const re = new RegExp(`\\\\?\\[\\\\?\\[${title}\\\\?\\]\\\\?\\]`)
-    return notes.value.filter(n =>
+    return allActiveNotes.value.filter(n =>
       n.id !== noteId && re.test(n.content)
     )
   }
 
-  /** 批量导入笔记（ID 重复则跳过；标题重复则添加后缀；保留子笔记关系） */
-  async function importBatch(items: Partial<Note>[]): Promise<number> {
-    const existingIds = new Set(notes.value.map(n => n.id))
-    /* 构建标题索引（包含回收站内笔记） */
-    const existingTitles = new Set(
-      notes.value.map(n => n.title.toLowerCase())
-    )
-    let imported = 0
-
-    for (const item of items) {
-      const id = item.id || generateId()
-      if (existingIds.has(id)) continue
-
-      let title = item.title || ''
-      /* 如果标题已存在（含回收站），给标题加后缀 */
-      if (title && existingTitles.has(title.toLowerCase())) {
-        title = `${title} (导入副本)`
+  /** 合并备份时保留回收站、排序和父子关系。显式导入可以恢复已永久删除的笔记。 */
+  function importBatch(items: Partial<Note>[]): Promise<number> {
+    const incoming = prepareImportedNotes(items)
+    return editVault(({ records }) => {
+      const previous = new Map(records.map(record => [record.id, record]))
+      const existing = new Set(records.filter(record => record.note).map(record => record.id))
+      const additions: VaultRecord[] = []
+      for (const note of incoming) {
+        if (existing.has(note.id)) continue
+        existing.add(note.id)
+        additions.push(changedRecord(note, previous.get(note.id)))
       }
-
-      const now = new Date().toISOString()
-      const note: Note = {
-        id,
-        title,
-        content: item.content || '',
-        category: item.category || '未分类',
-        tags: item.tags || [],
-        createdAt: item.createdAt || now,
-        updatedAt: item.updatedAt || now,
-        isPinned: item.isPinned || false,
-        isFavorite: item.isFavorite || false,
-      }
-      // 保留子笔记的父级关系
-      if (item.parentId) {
-        note.parentId = item.parentId
-      }
-      notes.value.unshift(note)
-      await saveNote(note)
-      existingIds.add(id)
-      existingTitles.add(note.title.toLowerCase())
-      imported++
-    }
-
-    return imported
+      return { value: additions.length, records: additions }
+    })
   }
 
-  /**
-   * 拖拽排序：按传入的 ID 顺序重新分配 sortOrder 并持久化
-   * @param orderedIds 排好序的笔记 ID 数组
-   */
-  async function reorderNotes(orderedIds: string[]) {
-    for (let i = 0; i < orderedIds.length; i++) {
-      const note = noteMap.value.get(orderedIds[i]!)
-      if (note) {
-        note.sortOrder = i
-        await saveNote(note)
-      }
-    }
-    /* 触发响应性更新：替换数组引用确保 computed 重新求值 */
-    notes.value = [...notes.value]
+  function reorderNotes(orderedIds: string[]) {
+    return editVault(() => ({
+      value: undefined,
+      records: orderedIds.flatMap((id, sortOrder) => {
+        const previous = recordMap.value.get(id)
+        const note = previous?.note
+        return note && note.sortOrder !== sortOrder ? [changedRecord({ ...note, sortOrder }, previous)] : []
+      }),
+    }))
   }
 
-  /**
-   * 拖拽改分类：将笔记移入新分类
-   */
-  async function moveNoteToCategory(noteId: string, newCategory: string) {
-    const note = noteMap.value.get(noteId)
-    if (!note || note.category === newCategory) return
-    note.category = newCategory
-    note.updatedAt = new Date().toISOString()
-    await saveNote(note)
+  function moveNoteToCategory(id: string, category: string) {
+    return editVault(() => {
+      const previous = recordMap.value.get(id)
+      const note = previous?.note
+      return {
+        value: undefined,
+        records: note && note.category !== category
+          ? [changedRecord({ ...note, category, updatedAt: new Date().toISOString() }, previous)] : [],
+      }
+    })
   }
 
   return {
@@ -535,6 +559,13 @@ export const useNotesStore = defineStore('notes', () => {
     recentNotes,
     recentIds,
     init,
+    storageError,
+    pendingSyncCount,
+    binding,
+    autoCleanTrash,
+    getVaultRecords,
+    editVault,
+    resetLocalNotes,
     addNote,
     updateNote,
     deleteNote,

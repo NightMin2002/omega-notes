@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { setAppModeOverride, toDesktopPath } from '../composables/useAppMode'
+import { useRoute } from 'vue-router'
+import { useSyncStore } from '../stores/sync'
+import { isNativeMobile } from '../composables/useAppMode'
 
 type MobileNavItem = {
   to: string
@@ -10,7 +11,8 @@ type MobileNavItem = {
 }
 
 const route = useRoute()
-const router = useRouter()
+const sync = useSyncStore()
+const nativeMobile = isNativeMobile()
 
 const title = computed(() => (route.meta.title as string) || 'Ω Notes')
 const showShellHeader = computed(() => !route.meta.mobilePageHeader)
@@ -23,27 +25,20 @@ const navItems: MobileNavItem[] = [
   { to: '/m/settings', label: '设置', icon: 'settings' },
 ]
 
-function switchToDesktop() {
-  setAppModeOverride('desktop')
-  router.replace(toDesktopPath(route.path))
-}
 </script>
 
 <template>
-  <div class="mobile-shell" :class="{ 'without-nav': !showBottomNav }">
+  <div class="mobile-shell" :class="{ 'native-mobile': nativeMobile, 'without-nav': !showBottomNav }">
     <header v-if="showShellHeader" class="mobile-shell-header">
       <div class="mobile-brand">
-        <span class="mobile-brand-mark">Ω</span>
         <span class="mobile-title">{{ title }}</span>
       </div>
 
-      <button class="mobile-header-action" type="button" @click="switchToDesktop" aria-label="切换桌面模式">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="4" width="18" height="13" rx="2" />
-          <path d="M8 21h8" />
-          <path d="M12 17v4" />
+      <RouterLink v-if="route.path === '/m/notes'" to="/m/settings/sync" class="mobile-header-action" :class="{ connected: sync.connected }" aria-label="云同步">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7 18a4.5 4.5 0 1 1 1-8.9A6 6 0 0 1 19.5 11a3.5 3.5 0 0 1-.5 7h-3M10 15l2-2 2 2m-2-2v7" />
         </svg>
-      </button>
+      </RouterLink>
     </header>
 
     <main class="mobile-shell-main">
@@ -60,7 +55,8 @@ function switchToDesktop() {
         :key="item.to"
         :to="item.to"
         class="mobile-nav-item"
-        :class="{ active: route.path === item.to || (item.to === '/m/notes' && route.path.startsWith('/m/note/')) }"
+        :data-primary="item.icon === 'write' || undefined"
+        :class="{ active: route.path === item.to || (item.to === '/m/notes' && route.path.startsWith('/m/note/')) || (item.to === '/m/settings' && route.path.startsWith('/m/settings/')) }"
       >
         <svg v-if="item.icon === 'notes'" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4 19.5V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14.5" />
@@ -69,9 +65,8 @@ function switchToDesktop() {
           <path d="M8 11h8" />
           <path d="M8 15h5" />
         </svg>
-        <svg v-else-if="item.icon === 'write'" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 20h9" />
-          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        <svg v-else-if="item.icon === 'write'" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
         </svg>
         <svg v-else-if="item.icon === 'trash'" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 6h18" />
@@ -97,15 +92,19 @@ function switchToDesktop() {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--color-bg-primary), var(--color-bg-secondary) 22%) 0%, var(--color-bg-primary) 42%),
-    var(--color-bg-primary);
+  --mobile-nav-height: 62px;
+  --mobile-bottom-inset: env(safe-area-inset-bottom, 0px);
+  background: var(--color-bg-primary);
   color: var(--color-text-primary);
 }
 
+.mobile-shell.native-mobile {
+  --mobile-bottom-inset: max(env(safe-area-inset-bottom, 0px), 24px);
+}
+
 .mobile-shell-header {
-  height: calc(54px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) 14px 0;
+  height: calc(60px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 18px 0;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -125,22 +124,8 @@ function switchToDesktop() {
   min-width: 0;
 }
 
-.mobile-brand-mark {
-  width: 30px;
-  height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: var(--color-accent-muted);
-  color: var(--color-accent-text);
-  font-weight: 800;
-  font-size: 1rem;
-  flex-shrink: 0;
-}
-
 .mobile-title {
-  font-size: 1rem;
+  font-size: 1.36rem;
   font-weight: 700;
   color: var(--color-text-primary);
   white-space: nowrap;
@@ -149,36 +134,31 @@ function switchToDesktop() {
 }
 
 .mobile-header-action {
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 8px;
   color: var(--color-text-secondary);
-  border: 1px solid var(--color-border-button);
-  background: var(--color-bg-secondary);
+  background: var(--color-accent-muted);
   flex-shrink: 0;
 }
+
+.mobile-header-action.connected { color: var(--color-accent-text); }
 
 .mobile-shell-main {
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  padding-bottom: calc(70px + env(safe-area-inset-bottom, 0px));
 }
 
-.mobile-shell.without-nav .mobile-shell-main {
-  padding-bottom: 0;
-}
+.mobile-shell.without-nav .mobile-shell-main { padding-bottom: var(--mobile-bottom-inset); }
 
 .mobile-bottom-nav {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: calc(66px + env(safe-area-inset-bottom, 0px));
-  padding: 6px 10px env(safe-area-inset-bottom, 0px);
+  flex: 0 0 auto;
+  height: calc(var(--mobile-nav-height) + var(--mobile-bottom-inset));
+  padding: 6px 10px var(--mobile-bottom-inset);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
@@ -191,13 +171,13 @@ function switchToDesktop() {
 
 .mobile-nav-item {
   min-width: 0;
-  height: 54px;
+  height: 50px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  border-radius: 8px;
+  border-radius: 14px;
   color: var(--color-text-tertiary);
   font-size: 0.7rem;
   font-weight: 600;
@@ -210,6 +190,9 @@ function switchToDesktop() {
   color: var(--color-accent-text);
   background: var(--color-accent-muted);
 }
+
+.mobile-nav-item[data-primary] { color: var(--color-accent-text); }
+.mobile-nav-item[data-primary] svg { background: var(--color-accent-muted); box-sizing: content-box; padding: 2px 11px; border-radius: 12px; }
 
 .mobile-nav-item span {
   line-height: 1;

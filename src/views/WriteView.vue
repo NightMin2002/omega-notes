@@ -87,7 +87,7 @@ async function handleSubmit() {
   try {
     const note = await notesStore.addNote({
       title: title.value.trim(),
-      content: content.value.trim(),
+      content: content.value,
       category: category.value.trim() || '未分类',
       tags: tags.value.trim() ? tags.value.trim().split(/\s+/) : [],
     })

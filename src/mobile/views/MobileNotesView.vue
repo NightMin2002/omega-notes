@@ -31,15 +31,6 @@ const sourceNotes = computed(() => {
   return notesStore.activeNotes
 })
 
-const categoryCounts = computed(() => {
-  const map = new Map<string, number>()
-  for (const note of sourceNotes.value) {
-    const category = note.category || '未分类'
-    map.set(category, (map.get(category) || 0) + 1)
-  }
-  return map
-})
-
 const visibleNotes = computed(() => {
   const q = search.value.trim().toLowerCase()
   let result = sourceNotes.value
@@ -83,10 +74,6 @@ function openNote(note: Note) {
   router.push(`/m/note/${note.id}`)
 }
 
-function createNote() {
-  router.push('/m/write')
-}
-
 function formatDate(date: string) {
   return new Date(date).toLocaleDateString('zh-CN', {
     month: '2-digit',
@@ -107,37 +94,22 @@ function getPreview(note: Note) {
           <circle cx="11" cy="11" r="8" />
           <path d="m21 21-4.35-4.35" />
         </svg>
-        <input v-model="search" type="search" placeholder="搜索标题、正文、标签">
+        <input v-model="search" type="search" aria-label="搜索笔记" placeholder="搜索笔记">
       </label>
 
-      <div class="mobile-stat-strip">
-        <div class="mobile-stat-item">
-          <span>{{ notesStore.totalCount }}</span>
-          <small>笔记</small>
-        </div>
-        <div class="mobile-stat-item">
-          <span>{{ notesStore.favoriteCount }}</span>
-          <small>收藏</small>
-        </div>
-        <div class="mobile-stat-item">
-          <span>{{ notesStore.categories.length }}</span>
-          <small>分类</small>
-        </div>
-      </div>
-
-      <div class="mobile-segmented">
+      <div class="mobile-segmented" aria-label="笔记筛选">
         <button
           v-for="tab in filterTabs"
           :key="tab.id"
           type="button"
-          :class="{ active: activeFilter === tab.id }"
+          :class="{ active: activeFilter === tab.id }" :aria-pressed="activeFilter === tab.id"
           @click="setFilter(tab.id)"
         >
           {{ tab.label }}
         </button>
       </div>
 
-      <div class="mobile-category-rail">
+      <div v-if="notesStore.categories.length" class="mobile-category-rail" aria-label="分类">
         <button
           type="button"
           class="category-chip"
@@ -155,7 +127,6 @@ function getPreview(note: Note) {
           @click="selectedCategory = category"
         >
           <span>{{ category }}</span>
-          <small>{{ categoryCounts.get(category) || 0 }}</small>
         </button>
       </div>
     </div>
@@ -186,8 +157,7 @@ function getPreview(note: Note) {
             <path d="M8 17h5" />
           </svg>
         </span>
-        <p>没有匹配的笔记</p>
-        <button type="button" @click="createNote">新建一条</button>
+        <p>{{ search || selectedCategory !== 'all' || activeFilter !== 'all' ? '没有匹配的笔记' : '还没有笔记' }}</p>
       </div>
 
       <template v-else>
@@ -225,12 +195,6 @@ function getPreview(note: Note) {
       </template>
     </div>
 
-    <button class="mobile-fab" type="button" @click="createNote" aria-label="新建笔记">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 5v14" />
-        <path d="M5 12h14" />
-      </svg>
-    </button>
   </section>
 </template>
 
@@ -240,12 +204,11 @@ function getPreview(note: Note) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  position: relative;
 }
 
 .mobile-notes-tools {
   flex-shrink: 0;
-  padding: 14px 14px 10px;
+  padding: 14px 18px 8px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -254,7 +217,7 @@ function getPreview(note: Note) {
 }
 
 .mobile-search {
-  height: 44px;
+  height: 48px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -269,39 +232,18 @@ function getPreview(note: Note) {
   min-width: 0;
   flex: 1;
   height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
   color: var(--color-text-primary);
   font-size: 0.95rem;
 }
 
+.mobile-search:focus-within { border-color: var(--color-accent); }
+
 .mobile-search input::placeholder {
-  color: var(--color-text-tertiary);
-}
-
-.mobile-stat-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.mobile-stat-item {
-  min-width: 0;
-  padding: 9px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: var(--color-bg-secondary);
-}
-
-.mobile-stat-item span {
-  display: block;
-  font-size: 1rem;
-  font-weight: 800;
-  color: var(--color-text-primary);
-}
-
-.mobile-stat-item small {
-  display: block;
-  margin-top: 2px;
-  font-size: 0.68rem;
   color: var(--color-text-tertiary);
 }
 
@@ -316,7 +258,7 @@ function getPreview(note: Note) {
 
 .mobile-segmented button {
   min-width: 0;
-  height: 34px;
+  height: 42px;
   border-radius: 6px;
   font-size: 0.82rem;
   font-weight: 700;
@@ -342,7 +284,7 @@ function getPreview(note: Note) {
 }
 
 .category-chip {
-  height: 32px;
+  height: 42px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -364,11 +306,6 @@ function getPreview(note: Note) {
   white-space: nowrap;
 }
 
-.category-chip small {
-  color: var(--color-text-tertiary);
-  font-size: 0.68rem;
-}
-
 .category-chip.active {
   color: var(--color-accent-text);
   border-color: var(--color-accent);
@@ -379,10 +316,9 @@ function getPreview(note: Note) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px 96px;
+  padding: 0 18px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
 
 .mobile-note-row {
@@ -391,11 +327,9 @@ function getPreview(note: Note) {
   display: flex;
   align-items: stretch;
   gap: 10px;
-  padding: 14px;
+  padding: 16px 4px;
   text-align: left;
-  border-radius: 8px;
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-secondary);
+  border-bottom: 1px solid var(--color-divider);
   color: var(--color-text-primary);
 }
 
@@ -491,28 +425,4 @@ function getPreview(note: Note) {
   font-size: 0.9rem;
 }
 
-.mobile-empty button {
-  min-height: 38px;
-  padding: 0 14px;
-  border-radius: 8px;
-  color: var(--color-text-inverse);
-  background: var(--color-accent);
-  font-weight: 700;
-}
-
-.mobile-fab {
-  position: fixed;
-  right: 18px;
-  bottom: calc(82px + env(safe-area-inset-bottom, 0px));
-  width: 54px;
-  height: 54px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  color: var(--color-text-inverse);
-  background: var(--color-accent);
-  box-shadow: 0 14px 32px color-mix(in srgb, var(--color-accent), transparent 64%);
-  z-index: var(--z-sticky);
-}
 </style>

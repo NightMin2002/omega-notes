@@ -9,22 +9,8 @@ import katex from 'katex'
 import DOMPurify from 'dompurify'
 import { useNotesStore } from '../stores/notes'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import mermaid from 'mermaid'
 import ImageLightbox from './ImageLightbox.vue'
 import 'highlight.js/styles/github-dark.min.css'
-
-/* Mermaid 初始化 */
-let mermaidInited = false
-function ensureMermaidInit() {
-  if (mermaidInited) return
-  mermaidInited = true
-  mermaid.initialize({
-    startOnLoad: false,
-    theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default',
-    securityLevel: 'loose',
-    fontFamily: 'var(--font-sans)',
-  })
-}
 
 const props = defineProps<{
   content: string
@@ -118,7 +104,8 @@ md.use(taskLists, { enabled: true })
 /** 清理粘贴内容中常见的代码围栏包裹 */
 function cleanContent(raw: string): string {
   let s = raw.trim()
-  const fenceRe = /^```\w*\s*\n/
+  const fenceRe = /^```(?:markdown|md)[ \t]*\r?\n/i
+  if (!s.endsWith('```') || !fenceRe.test(s)) return raw
   if (fenceRe.test(s)) {
     s = s.replace(fenceRe, '')
     if (s.endsWith('```')) {
@@ -141,8 +128,7 @@ function renderWikiLinks(html: string): string {
 
 const rendered = computed(() => {
   const rawHtml = md.render(cleanContent(props.content))
-  const safeHtml = DOMPurify.sanitize(rawHtml, purifyConfig) as string
-  return renderWikiLinks(safeHtml)
+  return DOMPurify.sanitize(renderWikiLinks(rawHtml), purifyConfig) as string
 })
 
 /** 点击 wiki-link 导航到对应笔记，点击外部链接用系统浏览器打开，点击图片/Mermaid 打开灯箱 */
@@ -239,12 +225,11 @@ async function renderMermaidBlocks() {
   if (!el) return
   const blocks = el.querySelectorAll<HTMLElement>('.mermaid-block:not([data-mermaid-processed])')
   if (blocks.length === 0) return
-  ensureMermaidInit()
-  // 根据当前主题更新 mermaid 配色
-  const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
-  mermaid.initialize({ theme: isDark ? 'dark' : 'default' })
   blocks.forEach(b => b.setAttribute('data-mermaid-processed', '1'))
   try {
+    const { default: mermaid } = await import('mermaid')
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
+    mermaid.initialize({ startOnLoad: false, theme: isDark ? 'dark' : 'default', securityLevel: 'strict' })
     await mermaid.run({ nodes: blocks })
   } catch { /* 语法错误时显示原文 */ }
 }

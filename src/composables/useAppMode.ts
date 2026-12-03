@@ -20,8 +20,13 @@ export function isMobileViewport() {
     window.matchMedia('(pointer: coarse) and (max-width: 1024px)').matches
 }
 
+export function isNativeMobile() {
+  return isTauri() && (__APP_PLATFORM__ === 'android' || __APP_PLATFORM__ === 'ios' || /Android|iPhone|iPad/i.test(navigator.userAgent))
+}
+
 export function shouldAutoUseMobileMode() {
   if (typeof window === 'undefined') return false
+  if (isNativeMobile()) return true
   if (isTauri()) return false
   if (getAppModeOverride() === 'desktop') return false
   return isMobileViewport()
@@ -52,6 +57,7 @@ export function toMobilePath(path: string) {
   if (path === '/write') return '/m/write'
   if (path === '/trash') return '/m/trash'
   if (path === '/settings') return '/m/settings'
+  if (path === '/settings/sync') return '/m/settings/sync'
 
   return '/m/notes'
 }
@@ -64,6 +70,7 @@ export function toDesktopPath(path: string) {
   if (path === '/m/write') return '/write'
   if (path === '/m/trash') return '/trash'
   if (path === '/m/settings') return '/settings'
+  if (path === '/m/settings/sync') return '/settings/sync'
 
   return '/notes'
 }

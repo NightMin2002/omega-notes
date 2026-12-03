@@ -6,7 +6,8 @@ import vue from '@vitejs/plugin-vue'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
 
-const isTauri = !!process.env.TAURI_ENV_PLATFORM
+const platform = process.env.TAURI_ENV_PLATFORM || 'browser'
+const isTauri = platform !== 'browser'
 
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }) => {
@@ -23,6 +24,7 @@ export default defineConfig(async ({ mode }) => {
     plugins,
     define: {
       '__APP_VERSION__': JSON.stringify(pkg.version),
+      '__APP_PLATFORM__': JSON.stringify(platform),
     },
     resolve: {
       alias: {

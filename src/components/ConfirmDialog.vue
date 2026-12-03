@@ -3,7 +3,8 @@
  * ConfirmDialog — 通用确认弹窗
  * 替代原生 <dialog>，确保全局居中 + 统一视觉
  */
-import { watch, nextTick, ref } from 'vue'
+import { watch, nextTick, ref, computed } from 'vue'
+import DOMPurify from 'dompurify'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -27,6 +28,7 @@ const emit = defineEmits<{
 }>()
 
 const confirmBtnRef = ref<HTMLButtonElement | null>(null)
+const safeMessage = computed(() => DOMPurify.sanitize(props.message, { ALLOWED_TAGS: ['strong', 'br'], ALLOWED_ATTR: [] }))
 
 watch(() => props.open, async (val) => {
   if (val) {
@@ -59,7 +61,7 @@ function handleKeydown(e: KeyboardEvent) {
             <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
           <h3 class="confirm-title">{{ title }}</h3>
-          <p class="confirm-message" v-html="message" />
+          <p class="confirm-message" v-html="safeMessage" />
           <div class="confirm-actions">
             <button class="confirm-cancel-btn" @click="emit('cancel')">{{ cancelText }}</button>
             <button

@@ -1,0 +1,16 @@
+{
+  "identifier": "mobile-capability",
+  "description": "Allows the mobile app to open links and user-selected backups",
+  "platforms": ["android", "iOS"],
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "fs:allow-read-text-file",
+    "fs:allow-write-text-file",
+    "fs:allow-write-file",
+    "notification:default",
+    "opener:default"
+  ]
+}

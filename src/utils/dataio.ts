@@ -1,194 +1,109 @@
-import type { Note, ExportPayload, DailyTask, DailyRecord, TodoItem } from '@/types'
-import { isTauri, parseFrontmatter, parseTags } from '@/utils/storage'
+import type { DailyRecord, DailyTask, ExportPayload, Note, TodoItem } from '../types'
+import { readMarkdownNote, writeMarkdownNote } from '../data/note-format'
+import { isTauri } from './storage'
 
-/** 浏览器环境下载文本文件 */
-function browserDownload(filename: string, content: string, mime = 'application/json') {
-  const blob = new Blob([content], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-/** Tauri 环境：弹出保存对话框 + 写入文件 */
-async function tauriSave(defaultName: string, content: string) {
-  const { save } = await import('@tauri-apps/plugin-dialog')
-  const { writeTextFile } = await import('@tauri-apps/plugin-fs')
-
-  const filePath = await save({
-    defaultPath: defaultName,
-    filters: [{
-      name: 'JSON 文件',
-      extensions: ['json'],
-    }],
-  })
-
-  if (filePath) {
-    await writeTextFile(filePath, content)
-  }
-}
-
-/** 导出全部笔记为 JSON（可选包含任务数据） */
-export async function exportNotesAsJson(
-  notes: Note[],
-  tasks?: DailyTask[],
-  taskRecords?: DailyRecord[],
-  todos?: TodoItem[],
-) {
-  const payload: ExportPayload = {
-    version: 2,
-    exportedAt: new Date().toISOString(),
-    noteCount: notes.length,
-    notes,
-  }
-  if (tasks && tasks.length > 0) payload.tasks = tasks
-  if (taskRecords && taskRecords.length > 0) payload.taskRecords = taskRecords
-  if (todos && todos.length > 0) payload.todos = todos
-
-  const json = JSON.stringify(payload, null, 2)
-  const date = new Date().toISOString().slice(0, 10)
-  const filename = `omega-notes-${date}.json`
-
+async function saveExport(name: string, extension: string, content: string | Uint8Array<ArrayBuffer>, mime: string) {
   if (isTauri()) {
-    await tauriSave(filename, json)
-  } else {
-    browserDownload(filename, json)
-  }
-}
-
-/**
- * 解析 YAML frontmatter 的 .md 文件 → Partial<Note>
- * 复用 storage.ts 的 parseFrontmatter / parseTags
- */
-function parseMdFile(filename: string, raw: string): Partial<Note> {
-  const { meta, content } = parseFrontmatter(raw)
-
-  const result: Partial<Note> = { content }
-
-  if (meta['id']) result.id = meta['id']
-  if (meta['title']) result.title = meta['title']
-  if (meta['category']) result.category = meta['category']
-  if (meta['pinned']) result.isPinned = meta['pinned'] === 'true'
-  if (meta['favorite']) result.isFavorite = meta['favorite'] === 'true'
-  if (meta['createdAt']) result.createdAt = meta['createdAt']
-  if (meta['updatedAt']) result.updatedAt = meta['updatedAt']
-  if (meta['tags']) result.tags = parseTags(meta['tags'])
-  if (meta['parentId']) result.parentId = meta['parentId']
-
-  /* 从文件名推断标题（如果 frontmatter 里没有） */
-  if (!result.title) {
-    result.title = filename.replace(/\.md$/i, '')
+    const { save } = await import('@tauri-apps/plugin-dialog')
+    const { writeTextFile, writeFile } = await import('@tauri-apps/plugin-fs')
+    const path = await save({ defaultPath: name, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] })
+    if (!path) return false
+    if (typeof content === 'string') await writeTextFile(path, content)
+    else await writeFile(path, content)
+    return true
   }
 
-  return result
+  const url = URL.createObjectURL(new Blob([content], { type: mime }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1_000)
+  return true
 }
 
-/** 读取文件为文本 */
-function readFileAsText(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result as string)
-    reader.onerror = () => reject(reader.error)
-    reader.readAsText(file)
+function backupName(extension: string) {
+  return `omega-notes-${new Date().toISOString().slice(0, 10)}.${extension}`
+}
+
+export function exportNotesAsJson(notes: Note[], tasks: DailyTask[], taskRecords: DailyRecord[], todos: TodoItem[]) {
+  const payload: ExportPayload = {
+    version: 3, exportedAt: new Date().toISOString(), noteCount: notes.length, notes, tasks, taskRecords, todos,
+  }
+  return saveExport(backupName('json'), 'json', JSON.stringify(payload, null, 2), 'application/json')
+}
+
+export async function exportNotesAsMarkdown(notes: Note[]) {
+  const { zip, strToU8 } = await import('fflate')
+  const files = Object.fromEntries(notes.map(note => [`${note.id}.md`, strToU8(writeMarkdownNote(note))]))
+  const data = await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+    zip(files, (error, result) => error ? reject(error) : resolve(new Uint8Array(result)))
   })
+  return saveExport(backupName('zip'), 'zip', data, 'application/zip')
 }
 
-/**
- * 导入结果（包含笔记 + 可选的任务数据）
- */
 export interface ImportResult {
   notes: Partial<Note>[]
   tasks: DailyTask[]
   taskRecords: DailyRecord[]
   todos: TodoItem[]
+  failed: string[]
 }
 
-/**
- * 从用户选择的文件导入笔记（及可选的任务数据）
- * @returns 解析出的数据（调用方负责去重和入库）
- */
-export async function importNotesFromFiles(): Promise<ImportResult> {
-  const result: ImportResult = { notes: [], tasks: [], taskRecords: [], todos: [] }
-
-  function processJson(data: any) {
-    if (data.notes && Array.isArray(data.notes)) {
-      result.notes.push(...data.notes)
-    }
-    if (data.tasks && Array.isArray(data.tasks)) {
-      result.tasks.push(...data.tasks)
-    }
-    if (data.taskRecords && Array.isArray(data.taskRecords)) {
-      result.taskRecords.push(...data.taskRecords)
-    }
-    if (data.todos && Array.isArray(data.todos)) {
-      result.todos.push(...data.todos)
-    }
+export function readBackupFile(name: string, text: string, result: ImportResult, opaqueName = false) {
+  if (/\.(?:md|markdown)$/i.test(name) || (opaqueName && !name.includes('.') && !/^\s*[[{]/.test(text))) {
+    const filename = opaqueName && !name.includes('.') ? `${/^#[ \t]+(.+)$/m.exec(text)?.[1] || '导入的笔记'}.md` : name.replace(/\.markdown$/i, '.md')
+    result.notes.push(readMarkdownNote(filename, text))
+    return
   }
+  // Android content providers may return URIs without the original file extension.
+  const payload = JSON.parse(text.replace(/^\uFEFF/, '')) as Partial<ExportPayload> | null
+  if (!payload || !Array.isArray(payload.notes)) throw new Error('不是 Ω Notes 的备份文件')
+  result.notes.push(...payload.notes)
+  if (Array.isArray(payload.tasks)) result.tasks.push(...payload.tasks)
+  if (Array.isArray(payload.taskRecords)) result.taskRecords.push(...payload.taskRecords)
+  if (Array.isArray(payload.todos)) result.todos.push(...payload.todos)
+}
 
-  /* Tauri 环境：用原生文件对话框 */
+function readPickedFiles(): Promise<File[]> {
+  return new Promise(resolve => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.json,.md,.markdown'
+    input.multiple = true
+    input.onchange = () => resolve(Array.from(input.files ?? []))
+    input.addEventListener('cancel', () => resolve([]), { once: true })
+    input.click()
+  })
+}
+
+export function wasPickerCancelled(error: unknown): boolean {
+  return /file picker cancelled/i.test(String(error))
+}
+
+export async function importNotesFromFiles(): Promise<ImportResult | null> {
+  const result: ImportResult = { notes: [], tasks: [], taskRecords: [], todos: [], failed: [] }
   if (isTauri()) {
     const { open } = await import('@tauri-apps/plugin-dialog')
     const { readTextFile } = await import('@tauri-apps/plugin-fs')
-
-    const selected = await open({
-      multiple: true,
-      filters: [{
-        name: '笔记文件',
-        extensions: ['json', 'md'],
-      }],
-    })
-
-    if (!selected) return result
-    const paths = Array.isArray(selected) ? selected : [selected]
-
-    for (const filePath of paths) {
+    const selected = await open({ multiple: true, filters: [{ name: '笔记文件', extensions: ['json', 'md', 'markdown'] }] })
+    if (!selected?.length) return null
+    for (const path of selected) {
+      let name = path.split(/[\\/]/).pop() || '笔记文件'
       try {
-        const text = await readTextFile(filePath)
-        if (filePath.endsWith('.json')) {
-          processJson(JSON.parse(text))
-        } else if (filePath.endsWith('.md')) {
-          const name = filePath.split(/[\\/]/).pop() || 'note.md'
-          result.notes.push(parseMdFile(name, text))
-        }
-      } catch (err) {
-        console.error(`导入文件失败: ${filePath}`, err)
+        name = decodeURIComponent(name).split(/[\\/:]/).pop() || name
+        readBackupFile(name, await readTextFile(path), result, path.startsWith('content:'))
+      } catch {
+        result.failed.push(name)
       }
     }
     return result
   }
-
-  /* 浏览器环境：用 <input type="file"> */
-  return new Promise((resolve) => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = '.json,.md'
-    input.multiple = true
-    input.onchange = async () => {
-      if (!input.files || input.files.length === 0) {
-        resolve(result)
-        return
-      }
-
-      for (let i = 0; i < input.files.length; i++) {
-        const file = input.files[i]!
-        try {
-          const text = await readFileAsText(file)
-
-          if (file.name.endsWith('.json')) {
-            processJson(JSON.parse(text))
-          } else if (file.name.endsWith('.md')) {
-            result.notes.push(parseMdFile(file.name, text))
-          }
-        } catch (err) {
-          console.error(`导入文件失败: ${file.name}`, err)
-        }
-      }
-
-      resolve(result)
-    }
-    input.addEventListener('cancel', () => resolve(result))
-    input.click()
-  })
+  const files = await readPickedFiles()
+  if (!files.length) return null
+  for (const file of files) {
+    try { readBackupFile(file.name, await file.text(), result) }
+    catch { result.failed.push(file.name) }
+  }
+  return result
 }

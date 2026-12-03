@@ -1,5 +1,7 @@
 # Ω Notes V2 — 项目结构文档
 
+2.8 的笔记数据库和迁移在 `src/data/` 与 `src-tauri/src/vault.rs`。同步由 `src/stores/sync.ts` 驱动，服务端规则在 `supabase/migrations/`。Android 工程位于 `src-tauri/gen/android/`，发包步骤见 [RELEASE.md](./RELEASE.md)。
+
 > **致 AI 助手与开发者**：这是项目的结构索引。在新增文件或修改模块时，请同步更新本文档。
 
 ## 目录总览

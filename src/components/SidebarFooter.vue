@@ -1,52 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { useNotesStore } from '../stores/notes'
-import { useTasksStore } from '../stores/tasks'
-import { useTodosStore } from '../stores/todos'
 import { useUpdaterStore } from '../stores/updater'
-import { exportNotesAsJson, importNotesFromFiles } from '../utils/dataio'
+import { useBackupActions } from '../composables/useBackupActions'
 import SidebarShortcutPanel from './SidebarShortcutPanel.vue'
 
-const emit = defineEmits<{
-  collapseIfMobile: []
-}>()
-
+const emit = defineEmits<{ collapseIfMobile: [] }>()
 const route = useRoute()
-const notesStore = useNotesStore()
-const tasksStore = useTasksStore()
-const todosStore = useTodosStore()
 const updaterStore = useUpdaterStore()
-
-const importMessage = ref('')
-
-async function handleExport() {
-  await exportNotesAsJson(notesStore.notes, tasksStore.tasks, tasksStore.records, todosStore.todos)
-}
-
-async function handleImport() {
-  const data = await importNotesFromFiles()
-  if (data.notes.length === 0 && data.tasks.length === 0 && data.todos.length === 0) return
-
-  const parts: string[] = []
-  if (data.notes.length > 0) {
-    const count = await notesStore.importBatch(data.notes)
-    if (count > 0) parts.push(`${count} 条笔记`)
-  }
-  if (data.tasks.length > 0) {
-    const count = tasksStore.importTasks(data.tasks, data.taskRecords)
-    if (count > 0) parts.push(`${count} 条任务`)
-  }
-  if (data.todos.length > 0) {
-    const count = todosStore.importTodos(data.todos)
-    if (count > 0) parts.push(`${count} 条待办`)
-  }
-
-  if (parts.length > 0) {
-    importMessage.value = `已导入 ${parts.join('、')}`
-    setTimeout(() => { importMessage.value = '' }, 3000)
-  }
-}
+const { busy, backupMessage, exportBackup, importBackup } = useBackupActions()
 
 /* ─── 悬挂窗口 ─── */
 async function openPopout(kind: string) {
@@ -68,7 +29,7 @@ function collapseIfMobile() {
     <RouterLink
       to="/settings"
       class="nav-item settings-link"
-      :class="{ active: route.path === '/settings' }"
+      :class="{ active: route.path.startsWith('/settings') }"
       @click="collapseIfMobile"
     >
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -92,7 +53,7 @@ function collapseIfMobile() {
 
     <!-- 导入/导出 -->
     <div class="io-row">
-      <button class="io-btn" @click="handleExport">
+      <button class="io-btn" :disabled="busy" @click="exportBackup">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="7 10 12 15 17 10" />
@@ -100,7 +61,7 @@ function collapseIfMobile() {
         </svg>
         <span>导出</span>
       </button>
-      <button class="io-btn" @click="handleImport">
+      <button class="io-btn" :disabled="busy" @click="importBackup">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="17 8 12 3 7 8" />
@@ -110,7 +71,7 @@ function collapseIfMobile() {
       </button>
     </div>
     <Transition name="shortcuts-slide">
-      <div v-if="importMessage" class="import-msg">{{ importMessage }}</div>
+      <div v-if="backupMessage" class="import-msg">{{ backupMessage }}</div>
     </Transition>
 
     <SidebarShortcutPanel />

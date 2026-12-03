@@ -1,30 +1,28 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
-import { setAppModeOverride } from '../../composables/useAppMode'
+import { isNativeMobile, setAppModeOverride } from '../../composables/useAppMode'
 import { useSettingsStore } from '../../stores/settings'
 import { useThemeStore, type Theme } from '../../stores/theme'
-import type { EditorMode, FontFamily } from '../../types'
+import BackupControls from '../../components/BackupControls.vue'
+import type { FontFamily } from '../../types'
 
 const router = useRouter()
+const nativeMobile = isNativeMobile()
+const version = __APP_VERSION__
 const themeStore = useThemeStore()
 const settingsStore = useSettingsStore()
 
-const themeOptions: { value: Theme; label: string; description: string }[] = [
-  { value: 'dark', label: '暗色', description: '低亮度界面' },
-  { value: 'light', label: '亮色', description: '日间阅读' },
-  { value: 'warm-gray', label: '暖墨灰', description: '中性护眼' },
-  { value: 'sepia', label: '羊皮纸', description: '暖色阅读' },
+const themeOptions: { value: Theme; label: string }[] = [
+  { value: 'dark', label: '暗色' },
+  { value: 'light', label: '亮色' },
+  { value: 'warm-gray', label: '暖墨灰' },
+  { value: 'sepia', label: '羊皮纸' },
 ]
 
 const fontOptions: { value: FontFamily; label: string }[] = [
   { value: 'system', label: '系统字体' },
   { value: 'inter', label: 'Inter' },
   { value: 'noto-sans-sc', label: 'Noto Sans SC' },
-]
-
-const editorOptions: { value: EditorMode; label: string }[] = [
-  { value: 'wysiwyg', label: '所见即所得' },
-  { value: 'split', label: '分屏编辑' },
 ]
 
 const cleanOptions = [
@@ -44,6 +42,16 @@ function switchToDesktop() {
   <section class="mobile-settings-page">
     <div class="settings-scroll">
       <section class="settings-section">
+        <RouterLink to="/m/settings/sync" class="mobile-settings-link">
+          云同步 <span aria-hidden="true">›</span>
+        </RouterLink>
+      </section>
+
+      <section class="settings-section">
+        <h2>数据备份</h2>
+        <BackupControls />
+      </section>
+      <section class="settings-section">
         <h2>主题</h2>
         <div class="option-grid">
           <button
@@ -55,7 +63,6 @@ function switchToDesktop() {
             @click="themeStore.setTheme(item.value)"
           >
             <span>{{ item.label }}</span>
-            <small>{{ item.description }}</small>
           </button>
         </div>
       </section>
@@ -79,24 +86,6 @@ function switchToDesktop() {
       </section>
 
       <section class="settings-section">
-        <h2>编辑器偏好</h2>
-        <div class="option-list">
-          <button
-            v-for="item in editorOptions"
-            :key="item.value"
-            type="button"
-            :class="{ active: settingsStore.defaultEditorMode === item.value }"
-            @click="settingsStore.setDefaultEditorMode(item.value)"
-          >
-            <span>{{ item.label }}</span>
-            <svg v-if="settingsStore.defaultEditorMode === item.value" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20 6 9 17l-5-5" />
-            </svg>
-          </button>
-        </div>
-      </section>
-
-      <section class="settings-section">
         <h2>回收站清理</h2>
         <div class="clean-options">
           <button
@@ -111,12 +100,10 @@ function switchToDesktop() {
         </div>
       </section>
 
-      <section class="settings-section">
-        <h2>模式</h2>
+      <section v-if="!nativeMobile" class="settings-section">
         <button type="button" class="desktop-switch" @click="switchToDesktop">
           <span>
             <strong>桌面模式</strong>
-            <small>返回完整桌面端界面</small>
           </span>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="18" height="13" rx="2" />
@@ -125,11 +112,19 @@ function switchToDesktop() {
           </svg>
         </button>
       </section>
+      <section v-if="nativeMobile" class="settings-section">
+        <a class="mobile-settings-link" href="https://github.com/NightMin2002/omega-notes/releases/latest" target="_blank" rel="noopener noreferrer">
+          检查新版本 <span>v{{ version }} ›</span>
+        </a>
+      </section>
     </div>
   </section>
 </template>
 
 <style scoped>
+.mobile-settings-link { display: flex; align-items: center; justify-content: space-between; min-height: 44px; gap: 12px; color: var(--color-text-primary); font-weight: 650; }
+.mobile-settings-link span { color: var(--color-text-secondary); font-size: .85rem; }
+
 .mobile-settings-page {
   height: 100%;
   overflow: hidden;

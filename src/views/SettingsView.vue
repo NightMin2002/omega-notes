@@ -3,10 +3,11 @@ import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useThemeStore } from '../stores/theme'
 import { useSettingsStore } from '../stores/settings'
 import { useNotesStore } from '../stores/notes'
-import { useTasksStore } from '../stores/tasks'
+import { useSyncStore } from '../stores/sync'
 import { useUpdaterStore } from '../stores/updater'
 import { isTauri } from '../utils/storage'
 import InputDialog from '../components/InputDialog.vue'
+import BackupControls from '../components/BackupControls.vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import type { EditorMode, FontFamily } from '../types'
@@ -14,7 +15,7 @@ import type { EditorMode, FontFamily } from '../types'
 const themeStore = useThemeStore()
 const settingsStore = useSettingsStore()
 const notesStore = useNotesStore()
-const tasksStore = useTasksStore()
+const syncStore = useSyncStore()
 const updaterStore = useUpdaterStore()
 
 const isTauriEnv = isTauri()
@@ -28,7 +29,7 @@ onMounted(async () => {
     try {
       const { appDataDir, join } = await import('@tauri-apps/api/path')
       const dir = await appDataDir()
-      storagePath.value = await join(dir, 'notes')
+      storagePath.value = await join(dir, 'vault.sqlite3')
     } catch { /* 浏览器环境忽略 */ }
 
     try {
@@ -61,15 +62,15 @@ async function toggleAutoStart() {
 async function openStorageFolder() {
   if (!isTauriEnv || !storagePath.value) return
   try {
-    const { openPath } = await import('@tauri-apps/plugin-opener')
-    await openPath(storagePath.value)
+    const { revealItemInDir } = await import('@tauri-apps/plugin-opener')
+    await revealItemInDir(storagePath.value)
   } catch (e) {
     console.warn('无法打开文件夹，请手动导航至:', storagePath.value, e)
   }
 }
 
 const storageLocation = computed(() =>
-  isTauriEnv ? 'AppData (本地文件系统)' : 'localStorage (浏览器)'
+  isTauriEnv ? 'SQLite' : 'IndexedDB'
 )
 
 const editorModeOptions: { value: EditorMode; label: string; desc: string }[] = [
@@ -118,20 +119,9 @@ const showResetDialog = ref(false)
 
 async function handleFactoryResetConfirm(val: string) {
   if (val === '确认重置') {
-    // 1. Delete all notes
-    const allIds = notesStore.notes.map(n => n.id)
-    for (const id of allIds) {
-      await notesStore.permanentlyDelete(id)
-    }
-
-    // 2. Clear tasks
-    tasksStore.tasks = []
-    tasksStore.records = []
-    
-    // 3. Clear localStorage
+    await syncStore.signOut()
+    await notesStore.resetLocalNotes()
     localStorage.clear()
-
-    // 4. Reload window
     window.location.reload()
   } else {
     showResetDialog.value = false
@@ -350,6 +340,14 @@ function formatBytes(bytes: number): string {
       </h3>
 
       <div class="setting-item">
+        <RouterLink to="/settings/sync" class="cloud-link">云同步 <span aria-hidden="true">→</span></RouterLink>
+      </div>
+
+      <div class="setting-item">
+        <BackupControls />
+      </div>
+
+      <div class="setting-item">
         <div class="setting-info">
           <span class="setting-label">存储位置</span>
           <span class="setting-desc">{{ storageLocation }}</span>
@@ -436,7 +434,7 @@ function formatBytes(bytes: number): string {
       <div class="setting-item danger-zone">
         <div class="setting-info">
           <span class="setting-label text-danger">恢复出厂设置</span>
-          <span class="setting-desc">彻底清除所有笔记、任务、偏好设置和缓存数据。此操作不可逆！</span>
+          <span class="setting-desc">清除本机笔记库、任务和设置，并退出云同步。</span>
         </div>
         <button
           class="danger-btn"
@@ -689,6 +687,7 @@ function formatBytes(bytes: number): string {
 </template>
 
 <style scoped>
+.cloud-link { display: inline-flex; align-items: center; gap: var(--space-3); min-height: 36px; color: var(--color-accent-text); font-weight: 650; }
 .settings-page {
   max-width: 720px;
   margin: 0 auto;

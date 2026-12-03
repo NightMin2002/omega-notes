@@ -14,6 +14,7 @@ import { useSettingsStore } from './stores/settings'
 import { useTasksStore } from './stores/tasks'
 import { useTodosStore } from './stores/todos'
 import { useUpdaterStore } from './stores/updater'
+import { useSyncStore } from './stores/sync'
 import { registerGlobalShortcuts } from './utils/shortcuts'
 import { startScheduler } from './utils/scheduler'
 import { isTauri } from './utils/storage'
@@ -46,14 +47,18 @@ const isInitialMobileMode = !popoutRoute && (
 )
 
 // 挂载后异步初始化
-const notesStore = useNotesStore()
-notesStore.init()
-
 const settingsStore = useSettingsStore()
 settingsStore.init()
 
+const notesStore = useNotesStore()
+void notesStore.init().then(() => {
+  if (!popoutRoute) return notesStore.autoCleanTrash(settingsStore.trashAutoCleanDays)
+}).catch(() => { /* The app displays the local storage error. */ })
+
+if (!popoutRoute) void useSyncStore().start()
+
 const tasksStore = useTasksStore()
-tasksStore.init()
+if (!isInitialMobileMode) tasksStore.init()
 
 const todosStore = useTodosStore()
 todosStore.init()
@@ -89,6 +94,7 @@ if (isTauri() && !popoutRoute && !isInitialMobileMode) {
 
 // ─── 全局禁用浏览器原生右键菜单 ───
 document.addEventListener('contextmenu', (e) => {
+  if (isInitialMobileMode) return
   // 输入框/文本域保留右键（复制粘贴需要）
   const tag = (e.target as HTMLElement).tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA') return
@@ -99,10 +105,10 @@ document.addEventListener('contextmenu', (e) => {
 // 防止任何外部 URL 在 WebView 内导航，统一用系统浏览器打开
 import { openUrl } from '@tauri-apps/plugin-opener'
 document.addEventListener('click', (e) => {
-  const anchor = (e.target as HTMLElement).closest('a') as HTMLAnchorElement | null
+  const anchor = e.target instanceof Element ? e.target.closest('a') : null
   if (!anchor) return
   const href = anchor.getAttribute('href') || anchor.href
-  if (href && /^https?:\/\//i.test(href)) {
+  if (isTauri() && href && /^https?:\/\//i.test(href)) {
     e.preventDefault()
     e.stopPropagation()
     openUrl(href).catch((err) => {

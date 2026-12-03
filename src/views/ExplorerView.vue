@@ -84,7 +84,15 @@ onUnmounted(() => window.removeEventListener('keydown', handleKey))
 </script>
 
 <template>
-  <div class="explorer-page">
+  <section class="explorer-shell">
+    <header class="explorer-toolbar">
+      <h1>知识库浏览器</h1>
+      <div class="explorer-actions">
+        <RouterLink to="/notes" class="grid-link">卡片视图</RouterLink>
+        <RouterLink to="/write" class="new-note-link">＋ 新建笔记</RouterLink>
+      </div>
+    </header>
+    <div class="explorer-page">
     <!-- Master 面板 -->
     <aside class="master-panel" :style="{ width: masterWidth + 'px' }">
       <NoteListPanel
@@ -117,19 +125,44 @@ onUnmounted(() => window.removeEventListener('keydown', handleKey))
             <line x1="9" y1="14" x2="13" y2="14" />
           </svg>
           <p class="empty-title">从左侧选择一篇笔记</p>
-          <p class="empty-subtitle">点击笔记即可在这里阅读，无需跳转页面</p>
         </div>
       </div>
     </main>
-  </div>
+    </div>
+  </section>
 </template>
 
 <style scoped>
-.explorer-page {
-  display: flex;
+.explorer-shell {
   /* 负 margin 抵消父级 .app-main 的 padding */
   margin: calc(-1 * var(--app-main-padding));
   height: calc(100% + 2 * var(--app-main-padding));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.explorer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-shrink: 0;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-divider);
+  background: var(--color-surface);
+}
+
+.explorer-toolbar h1 { margin: 0; font-size: 1.125rem; }
+.explorer-actions { display: flex; gap: var(--space-2); }
+.explorer-actions a { display: inline-flex; align-items: center; padding: 7px 12px; border-radius: var(--radius-md); font-size: .875rem; }
+.grid-link { color: var(--color-text-secondary); border: 1px solid var(--color-border); }
+.new-note-link { background: var(--color-accent); color: var(--color-text-inverse); }
+
+.explorer-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
 }
 
